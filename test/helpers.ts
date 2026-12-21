@@ -189,6 +189,8 @@ export interface FakeParticipant {
     id: number;
     name: string;
     isHost?: boolean;
+    /** Google Meet's static_participant_id; null (a guest) when left out. */
+    staticId?: string | null;
 }
 
 export const ALEX: FakeParticipant = { id: 100, name: "Alex Rivera", isHost: true };
@@ -200,7 +202,7 @@ function participantJson(p: FakeParticipant) {
         name: p.name,
         is_host: p.isHost ?? false,
         platform: "desktop",
-        extra_data: { google_meet: { static_participant_id: null } },
+        extra_data: { google_meet: { static_participant_id: p.staticId ?? null } },
     };
 }
 

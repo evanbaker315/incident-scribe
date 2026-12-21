@@ -113,6 +113,11 @@ export type Utterance = z.infer<typeof UtteranceSchema>;
 export const ParticipantSchema = z.object({
     /** The meeting platform's participant ID. It changes if someone rejoins. */
     id: z.string(),
+    /**
+     * Google Meet's static participant ID for a signed-in user, which stays
+     * the same across rejoins. null for guests; missing in older records.
+     */
+    stableId: z.string().nullable().optional(),
     incidentId: z.string(),
     name: z.string(),
     isHost: z.boolean(),

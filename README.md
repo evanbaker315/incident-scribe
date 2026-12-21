@@ -179,7 +179,7 @@ Admit each speaker bot from the Meet lobby. Speaker bots are billed like any oth
 - The bot's own chat messages are not echoed back as events, so a sent message can be shown as "accepted by Recall" but not confirmed as seen.
 - Incoming chat messages arrive as `participant_events.chat_message`.
 - People already in the call get a `participant_events.join` when recording starts; the catch-up ignores that initial roster.
-- On rejoin, Meet gives a participant a new ID. Signed-in users also carry a stable `static_participant_id`.
+- On rejoin, Meet gives a participant a new ID. Signed-in users also carry a stable `static_participant_id`, so `catchup.ts` remembers who it briefed by that ID and a signed-in rejoin is not briefed twice. Guests have no static ID; a guest who rejoins is treated as new and only the 45-second cooldown between briefings holds back a repeat.
 - With `video_mixed_mp4: null` the recording keeps only the transcript, participant events and meeting metadata.
 
 ## Replay mode
