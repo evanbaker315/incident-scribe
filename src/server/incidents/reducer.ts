@@ -1,4 +1,5 @@
 import type { ActionItem, Situation, TimelineEntry, Utterance } from "../../shared/domain";
+import { compareSpoken } from "./chronology";
 import type { AnalysisCommit } from "./ports";
 import type { GuardResult } from "./guards";
 
@@ -22,6 +23,11 @@ export interface ReduceInput {
     timeline: TimelineEntry[];
     actions: ActionItem[];
     utterances: Utterance[];
+    /**
+     * Highest T and A numbers ever used, including rows a rebuild retired, so
+     * new IDs never reuse an old one (see IncidentReader.recordIdFloor).
+     */
+    idFloor?: { timeline: number; action: number };
 }
 
 export function reduceAnalysis(input: ReduceInput): AnalysisCommit {
@@ -32,21 +38,29 @@ export function reduceAnalysis(input: ReduceInput): AnalysisCommit {
     const changedActions = new Map<string, ActionItem>();
 
     let nextT =
-        maxNumber(
-            input.timeline.map((entry) => entry.id),
-            "T",
+        Math.max(
+            maxNumber(
+                input.timeline.map((entry) => entry.id),
+                "T",
+            ),
+            input.idFloor?.timeline ?? 0,
         ) + 1;
     let nextA =
-        maxNumber(
-            input.actions.map((action) => action.id),
-            "A",
+        Math.max(
+            maxNumber(
+                input.actions.map((action) => action.id),
+                "A",
+            ),
+            input.idFloor?.action ?? 0,
         ) + 1;
 
+    // Earliest by when it was said: a recovered line has a later seq than
+    // lines spoken after it.
     const earliest = (evidence: string[]): Utterance | undefined =>
         evidence
             .map((id) => byId.get(id))
             .filter((u): u is Utterance => u !== undefined)
-            .sort((a, b) => a.seq - b.seq)[0];
+            .sort(compareSpoken)[0];
 
     for (const change of input.accepted.timeline) {
         if (change.op === "add") {

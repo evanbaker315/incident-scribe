@@ -10,12 +10,13 @@
  *
  * It runs the simulated incident end to end and exercises every interaction
  * the dashboard adds on top of the data: evidence selection, the replaced
- * entries disclosure, live captions, the zero-data-retention switch,
- * chat/activity tabs, Jump to latest, the auto catch-up switch, postmortem
- * regeneration, the postmortem page, editing and the revision picker, theme
- * persistence, the severity control, the diagnostics pages, the Slack/Discord
- * options and indicator (whether or not targets are configured; it never
- * posts) and the phone column switcher. Any console error or
+ * entries disclosure, live captions, the zero-data-retention switch, the
+ * recovered-line pill and reconciliation panel, chat/activity tabs, Jump to
+ * latest, the auto catch-up switch, postmortem regeneration, the postmortem
+ * page, editing and the revision picker, theme persistence, the severity
+ * control, the diagnostics pages, the Slack/Discord options and indicator
+ * (whether or not targets are configured; it never posts) and the phone column
+ * switcher. Any console error or
  * /api response of 400 or above fails the run. The incident it creates is
  * deleted through the UI at the end (or through the API if a step failed).
  */
@@ -320,6 +321,70 @@ async function main() {
                 );
                 if (target !== page) await target.close();
                 return note;
+            });
+
+            await step("recovered line and reconciliation panel (snapshot fixture)", async () => {
+                // A replay is never reconciled, so a second page marks one line as
+                // recovered (re-numbered last, as the server would) and adds a
+                // reconciliation summary to the snapshot it receives.
+                const fixture = await browser!.newPage({ viewport: { width: 1280, height: 720 } });
+                watch(fixture, "reconciliation fixture");
+                let recoveredId = "";
+                await fixture.route(/\/api\/incidents\/[^/]+$/, async (route) => {
+                    const response = await route.fetch();
+                    const snapshot = (await response.json()) as {
+                        incident: { mode: string };
+                        utterances: { id: string; seq: number; source?: string }[];
+                        reconciliation?: unknown;
+                    };
+                    const lines = snapshot.utterances;
+                    const pick = lines[2];
+                    const seq = Math.max(...lines.map((u) => u.seq)) + 1;
+                    recoveredId = `U${seq}`;
+                    snapshot.utterances = [
+                        ...lines.filter((u) => u !== pick),
+                        { ...pick, id: recoveredId, seq, source: "recovered" },
+                    ];
+                    snapshot.incident.mode = "live";
+                    snapshot.reconciliation = {
+                        status: "done",
+                        capturedLive: lines.length - 1,
+                        storedTranscript: lines.length,
+                        storedWords: lines.length * 12,
+                        recovered: 1,
+                        possibleDuplicates: 0,
+                        rebuilt: true,
+                        reason: null,
+                        finishedAt: new Date().toISOString(),
+                    };
+                    await route.fulfill({ response, json: snapshot });
+                });
+                await fixture.goto(`${BASE_URL}/incidents/${encodeURIComponent(incidentId!)}`);
+                const panel = fixture.getByTestId("reconciliation-panel");
+                await panel.waitFor();
+                const text = (await panel.textContent()) ?? "";
+                for (const expected of [
+                    "Captured live",
+                    "Stored transcript",
+                    "Recovered",
+                    "1 utterance",
+                    "Incident timeline rebuilt",
+                ]) {
+                    assert(text.includes(expected), `panel does not show "${expected}"`);
+                }
+                const ids = await fixture
+                    .locator(".utterance .utterance-id")
+                    .evaluateAll((els) => els.map((el) => el.textContent));
+                assert(
+                    ids.indexOf(recoveredId) === 2,
+                    `recovered line not shown where it was said (position ${ids.indexOf(recoveredId)})`,
+                );
+                const pill = fixture.locator(".utterance.is-recovered .pill-recovered");
+                assert(
+                    (await pill.textContent()) === "Recovered after the call",
+                    "recovered line has no pill",
+                );
+                await fixture.close();
             });
 
             await step("chat and activity tabs", async () => {

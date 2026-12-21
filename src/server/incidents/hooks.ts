@@ -6,7 +6,7 @@ import type {
     Postmortem,
     Utterance,
 } from "../../shared/domain";
-import type { WorkflowHooks } from "./ports";
+import type { TranscriptRef, WorkflowHooks } from "./ports";
 
 /**
  * Fans workflow notifications out to every module that cares (analyzer,
@@ -57,6 +57,10 @@ export class HookHub implements WorkflowHooks {
 
     reconciliationFinished(incidentId: string, summary: ReconciliationSummary): void {
         this.emit("reconciliationFinished", (l) => l.reconciliationFinished?.(incidentId, summary));
+    }
+
+    transcriptDone(incidentId: string, ref: TranscriptRef): void {
+        this.emit("transcriptDone", (l) => l.transcriptDone?.(incidentId, ref));
     }
 
     private emit(name: keyof WorkflowHooks, call: (listener: HookListener) => void): void {

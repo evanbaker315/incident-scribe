@@ -76,8 +76,8 @@ export class Diagnostics {
             recallStatusHistory: statusHistory(webhooks),
             modelCalls: store.listModelCalls(incident.id),
             outputs: store.listOutputs(incident.id),
-            // Filled in by post-call transcript reconciliation when it exists.
-            reconciliation: null,
+            // The last post-call transcript reconciliation (incidents/reconcile.ts).
+            reconciliation: incidents.getReconciliation(incident.id),
             latency: latencyStats(latencies),
             createBotCurl:
                 incident.mode === "live"

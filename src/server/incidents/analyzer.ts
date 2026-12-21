@@ -1,9 +1,22 @@
 import { ZodError } from "zod";
-import type { AnalysisStatus } from "../../shared/domain";
+import type {
+    ActionItem,
+    AnalysisStatus,
+    Situation,
+    TimelineEntry,
+    Utterance,
+} from "../../shared/domain";
 import { isoNow, type TimerHandle } from "../lib/clock";
-import { LlmError, type AnalysisProposal, type AnalyzeInput, type CallInfo } from "../llm/provider";
+import {
+    LlmError,
+    type AnalysisProposal,
+    type AnalyzeInput,
+    type CallInfo,
+    type LlmProvider,
+} from "../llm/provider";
+import { inSpokenOrder } from "./chronology";
 import { AnalysisProposalSchema, describeRejection, guardProposal } from "./guards";
-import type { WorkflowDeps } from "./ports";
+import type { RebuiltRecord, WorkflowDeps } from "./ports";
 import { reduceAnalysis } from "./reducer";
 
 /**
@@ -25,6 +38,16 @@ import { reduceAnalysis } from "./reducer";
  * `retryDelayMs`. During that back-off new utterances do not trigger extra
  * calls; a persistent failure such as a revoked key would otherwise be retried
  * every few seconds for the rest of the call.
+ *
+ * Rebuild (after transcript recovery, see reconcile.ts): lines recovered from
+ * Recall's stored transcript were said earlier than lines already analyzed.
+ * Analyzing them as the newest batch could let a claim the call later
+ * disproved overwrite the correction. Instead, rebuildAfter() pauses live
+ * analysis, waits for the batch in flight, and re-analyzes the whole
+ * transcript in speech order into a fresh record, which replaces the current
+ * one only if nothing changed meanwhile. Each rebuild bumps the incident's
+ * analysis epoch; a live batch that started before it is discarded instead of
+ * committed. Live batches never analyze recovered lines themselves.
  */
 
 export interface AnalyzerOptions {
@@ -48,7 +71,8 @@ export const DEFAULT_ANALYZER_OPTIONS: AnalyzerOptions = {
     maxRejectionNotes: 5,
 };
 
-type BatchOutcome = "empty" | "committed" | "failed";
+/** "discarded": a rebuild started while the batch was running, so its result was dropped. */
+type BatchOutcome = "empty" | "committed" | "failed" | "discarded";
 
 interface IncidentAnalysisState {
     /** Scheduler time of the first utterance not yet picked up by a batch. */
@@ -57,7 +81,15 @@ interface IncidentAnalysisState {
     /** Set while backing off after a failure. */
     retry: TimerHandle | null;
     inFlight: Promise<BatchOutcome> | null;
+    /** Incremented when a rebuild starts; a batch from an older epoch may not commit. */
+    epoch: number;
+    /** True while a rebuild runs: no live batches start. */
+    paused: boolean;
 }
+
+export type RebuildOutcome =
+    | { status: "rebuilt"; analysis: AnalysisStatus }
+    | { status: "skipped" | "failed"; reason: string };
 
 export class Analyzer {
     private readonly options: AnalyzerOptions;
@@ -85,8 +117,8 @@ export class Analyzer {
         if (state.firstPendingAt === null) {
             state.firstPendingAt = runtime.scheduler.now();
         }
-        if (state.inFlight || state.retry) {
-            // The running batch, or the pending retry, will pick these up.
+        if (state.paused || state.inFlight || state.retry) {
+            // The running batch, the pending retry, or the end of a rebuild will pick these up.
             return;
         }
         this.scheduleDebounced(incidentId);
@@ -182,10 +214,85 @@ export class Analyzer {
 
     // -----------------------------------------------------------------------
 
+    /**
+     * Runs `change` (inserting recovered utterances) with live analysis paused
+     * and the batch in flight finished, then rebuilds the record from the
+     * whole transcript in speech order and swaps it in. The swap only happens
+     * if the transcript head and analysis revision are what the rebuild
+     * started from; otherwise it is retried once, then reported as failed.
+     * Live analysis resumes afterwards in every case.
+     */
+    async rebuildAfter(
+        incidentId: string,
+        change: () => void | Promise<void>,
+    ): Promise<RebuildOutcome> {
+        const { store } = this.deps;
+        const runtime = this.deps.runtimes.get(incidentId);
+        const state = this.state(incidentId);
+        state.paused = true;
+        state.epoch++;
+        if (state.debounce) runtime.scheduler.clearTimer(state.debounce);
+        if (state.retry) runtime.scheduler.clearTimer(state.retry);
+        state.debounce = null;
+        state.retry = null;
+        try {
+            // A batch already talking to the model finishes, then sees the new
+            // epoch and discards its result.
+            if (state.inFlight) await state.inFlight;
+            await change();
+
+            const llm = runtime.llm;
+            if (!llm) {
+                return {
+                    status: "skipped",
+                    reason: "No model is configured (transcript-only mode).",
+                };
+            }
+            if (!store.replaceAnalysis) {
+                return { status: "failed", reason: "This store cannot swap in a rebuilt record." };
+            }
+            for (let attempt = 1; attempt <= 2; attempt++) {
+                const status = store.getAnalysisStatus(incidentId);
+                const head = {
+                    lastSeq: status.lastSeq,
+                    utteranceCount: store.listUtterances(incidentId).length,
+                    revision: status.revision,
+                };
+                const rebuilt = await this.analyzeInSpokenOrder(incidentId, llm);
+                if (!store.getIncident(incidentId)) {
+                    return { status: "failed", reason: "The incident was deleted." };
+                }
+                const updated = store.replaceAnalysis(incidentId, rebuilt, head);
+                if (updated) {
+                    this.publishRebuilt(incidentId, updated);
+                    return { status: "rebuilt", analysis: updated };
+                }
+            }
+            return {
+                status: "failed",
+                reason: "The transcript or the record changed while the rebuild ran, twice.",
+            };
+        } catch (error) {
+            return { status: "failed", reason: describeError(error) };
+        } finally {
+            state.paused = false;
+            this.resumeAfterRebuild(incidentId, state);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+
     private state(incidentId: string): IncidentAnalysisState {
         let state = this.states.get(incidentId);
         if (!state) {
-            state = { firstPendingAt: null, debounce: null, retry: null, inFlight: null };
+            state = {
+                firstPendingAt: null,
+                debounce: null,
+                retry: null,
+                inFlight: null,
+                epoch: 0,
+                paused: false,
+            };
             this.states.set(incidentId, state);
         }
         return state;
@@ -214,6 +321,10 @@ export class Analyzer {
         if (state.inFlight) {
             return state.inFlight;
         }
+        if (state.paused) {
+            // A rebuild is running; it covers everything stored so far.
+            return Promise.resolve("empty");
+        }
         const { scheduler } = this.deps.runtimes.get(incidentId);
         if (state.debounce) {
             scheduler.clearTimer(state.debounce);
@@ -225,7 +336,7 @@ export class Analyzer {
         }
         state.firstPendingAt = null;
 
-        const run = this.process(incidentId)
+        const run = this.process(incidentId, state, state.epoch)
             .catch((error: unknown): Processed => {
                 // process() handles model failures itself; this catches store
                 // errors so a stuck `inFlight` can never block the incident.
@@ -251,7 +362,7 @@ export class Analyzer {
         const state = this.state(incidentId);
         const { scheduler } = this.deps.runtimes.get(incidentId);
         const status = this.deps.store.getAnalysisStatus(incidentId);
-        if (status.cursorSeq >= status.lastSeq) {
+        if (state.paused || status.cursorSeq >= status.lastSeq) {
             return;
         }
         if (processed.outcome === "failed") {
@@ -270,7 +381,11 @@ export class Analyzer {
         this.scheduleDebounced(incidentId, backlog);
     }
 
-    private async process(incidentId: string): Promise<Processed> {
+    private async process(
+        incidentId: string,
+        state: IncidentAnalysisState,
+        epoch: number,
+    ): Promise<Processed> {
         const { store, bus } = this.deps;
         const runtime = this.deps.runtimes.get(incidentId);
         const llm = runtime.llm;
@@ -285,59 +400,60 @@ export class Analyzer {
         if (pending.length === 0) {
             return empty;
         }
-        const batch = pending.slice(0, this.options.batchSize);
-        const last = batch[batch.length - 1];
+        // Up to batchSize live utterances. Recovered ones in between are
+        // stepped over: only a rebuild analyzes them, in speech order.
+        const window: Utterance[] = [];
+        let liveCount = 0;
+        for (const utterance of pending) {
+            if (utterance.source !== "recovered") {
+                if (liveCount === this.options.batchSize) break;
+                liveCount++;
+            }
+            window.push(utterance);
+        }
+        const last = window[window.length - 1];
+        const batch = window.filter((u) => u.source !== "recovered");
+        if (batch.length === 0) {
+            // Only recovered lines (their rebuild failed): move the cursor past them.
+            const updated = store.commitAnalysis(incidentId, {
+                cursorSeq: last.seq,
+                timeline: [],
+                actions: [],
+                situation: null,
+            });
+            bus.publish(incidentId, { type: "analysis", analysis: updated });
+            return { outcome: "committed", lastSeqAtStart: status.lastSeq };
+        }
         const all = store.listUtterances(incidentId);
-        const context = all
-            .filter((u) => u.seq <= status.cursorSeq)
-            .slice(-this.options.contextSize);
+        const context = inSpokenOrder(all.filter((u) => u.seq <= status.cursorSeq)).slice(
+            -this.options.contextSize,
+        );
         const timeline = store.listTimeline(incidentId);
         const actions = store.listActions(incidentId);
         const situation = store.getSituation(incidentId);
-        const participants = [
-            ...new Set(
-                store
-                    .listParticipants(incidentId)
-                    .filter((p) => !p.isBot)
-                    .map((p) => p.name),
-            ),
-        ];
-
-        const input: AnalyzeInput = {
-            incident: {
-                id: incident.id,
-                title: incident.title,
-                service: incident.service,
-                severity: incident.severity,
-            },
+        const input = this.analyzeInput(incidentId, {
             timeline,
             actions,
             situation,
             context,
-            utterances: batch,
-            participants,
-        };
-
-        const range = batch.length === 1 ? batch[0].id : `${batch[0].id}-${last.id}`;
-        let proposal: AnalysisProposal | null = null;
-        let lastError: unknown = null;
-        // Filled in by the provider (token usage) and the diagnostics recorder
-        // (the stored model call), so the batch can point at the call behind it.
-        const call: CallInfo = {};
-        // One immediate retry: most failures here are transient (a 529, a
-        // dropped connection, an occasional malformed reply).
-        for (let attempt = 0; attempt < 2 && !proposal; attempt++) {
-            try {
-                const raw = await llm.analyze(input, call);
-                proposal = AnalysisProposalSchema.parse(raw);
-            } catch (error) {
-                lastError = error;
-            }
+            batch,
+        });
+        if (!input) {
+            return empty;
         }
+
+        const first = batch[0];
+        const range = batch.length === 1 ? first.id : `${first.id}-${batch[batch.length - 1].id}`;
+        const { proposal, error: lastError, call } = await this.propose(llm, input);
 
         // Deleted while the model was answering: there is nothing left to write to.
         if (!store.getIncident(incidentId)) {
             return { outcome: "failed", lastSeqAtStart: status.lastSeq };
+        }
+        // A rebuild started (or the incident was released) meanwhile: this
+        // batch was built on a record that is about to be replaced.
+        if (state.epoch !== epoch || this.states.get(incidentId) !== state) {
+            return { outcome: "discarded", lastSeqAtStart: status.lastSeq };
         }
 
         if (!proposal) {
@@ -370,6 +486,7 @@ export class Analyzer {
                 timeline,
                 actions,
                 utterances: citable,
+                idFloor: store.recordIdFloor?.(incidentId),
             }),
             batch: {
                 kind: "live" as const,
@@ -426,6 +543,169 @@ export class Analyzer {
         return { outcome: "committed", lastSeqAtStart: status.lastSeq };
     }
 
+    /** The model input for one batch, or null if the incident is gone. */
+    private analyzeInput(
+        incidentId: string,
+        record: {
+            timeline: TimelineEntry[];
+            actions: ActionItem[];
+            situation: Situation | null;
+            context: Utterance[];
+            batch: Utterance[];
+        },
+    ): AnalyzeInput | null {
+        const { store } = this.deps;
+        const incident = store.getIncident(incidentId);
+        if (!incident) return null;
+        const participants = [
+            ...new Set(
+                store
+                    .listParticipants(incidentId)
+                    .filter((p) => !p.isBot)
+                    .map((p) => p.name),
+            ),
+        ];
+        return {
+            incident: {
+                id: incident.id,
+                title: incident.title,
+                service: incident.service,
+                severity: incident.severity,
+            },
+            timeline: record.timeline,
+            actions: record.actions,
+            situation: record.situation,
+            context: record.context,
+            utterances: record.batch,
+            participants,
+        };
+    }
+
+    /**
+     * One model call, retried once straight away: most failures here are
+     * transient (a 529, a dropped connection, an occasional malformed reply).
+     * `call` is filled in by the provider (token usage) and the diagnostics
+     * recorder (the stored model call), so a batch can point at its call.
+     */
+    private async propose(
+        llm: LlmProvider,
+        input: AnalyzeInput,
+    ): Promise<{ proposal: AnalysisProposal | null; error: unknown; call: CallInfo }> {
+        const call: CallInfo = {};
+        let error: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const proposal = AnalysisProposalSchema.parse(await llm.analyze(input, call));
+                return { proposal, error, call };
+            } catch (caught) {
+                error = caught;
+            }
+        }
+        return { proposal: null, error, call };
+    }
+
+    /**
+     * The whole transcript, analyzed batch by batch in speech order, into a
+     * fresh record held in memory. Each batch sees only what was said up to
+     * its end, exactly as live analysis would have, so a correction later in
+     * the call still overrides an earlier claim. Throws if a model call fails.
+     */
+    private async analyzeInSpokenOrder(
+        incidentId: string,
+        llm: LlmProvider,
+    ): Promise<RebuiltRecord> {
+        const { store } = this.deps;
+        const runtime = this.deps.runtimes.get(incidentId);
+        const ordered = inSpokenOrder(store.listUtterances(incidentId));
+        const idFloor = store.recordIdFloor?.(incidentId) ?? {
+            timeline: maxId(store.listTimeline(incidentId)),
+            action: maxId(store.listActions(incidentId)),
+        };
+        let timeline: TimelineEntry[] = [];
+        let actions: ActionItem[] = [];
+        let situation: Situation | null = null;
+        let rejected = 0;
+        const batches: NonNullable<RebuiltRecord["batches"]> = [];
+
+        for (let start = 0; start < ordered.length; start += this.options.batchSize) {
+            const batch = ordered.slice(start, start + this.options.batchSize);
+            const citable = ordered.slice(0, start + batch.length);
+            const context = ordered.slice(Math.max(0, start - this.options.contextSize), start);
+            const input = this.analyzeInput(incidentId, {
+                timeline,
+                actions,
+                situation,
+                context,
+                batch,
+            });
+            if (!input) throw new Error("the incident was deleted");
+            const { proposal, error, call } = await this.propose(llm, input);
+            if (!proposal) throw error ?? new Error("no proposal");
+            batches.push({
+                utteranceIds: batch.map((u) => u.id),
+                modelCallId: call.modelCallId ?? null,
+            });
+
+            const accepted = guardProposal(proposal, {
+                utterances: citable,
+                timeline,
+                actions,
+                situation,
+            });
+            rejected += accepted.rejections.length;
+            const commit = reduceAnalysis({
+                incidentId,
+                cursorSeq: 0,
+                now: isoNow(runtime.scheduler),
+                accepted,
+                timeline,
+                actions,
+                utterances: citable,
+                idFloor,
+            });
+            timeline = upsertById(timeline, commit.timeline);
+            actions = upsertById(actions, commit.actions);
+            situation = commit.situation ?? situation;
+        }
+        if (rejected > 0) {
+            this.activity(
+                incidentId,
+                "info",
+                `Guard (rebuild): ${rejected} claim(s) dropped or downgraded`,
+            );
+        }
+        return {
+            cursorSeq: Math.max(0, ...ordered.map((u) => u.seq)),
+            batches,
+            timeline,
+            actions,
+            situation,
+        };
+    }
+
+    private publishRebuilt(incidentId: string, analysis: AnalysisStatus): void {
+        const { store, bus } = this.deps;
+        bus.publish(incidentId, { type: "timeline", entries: store.listTimeline(incidentId) });
+        bus.publish(incidentId, { type: "actions", actions: store.listActions(incidentId) });
+        const situation = store.getSituation(incidentId);
+        if (situation) bus.publish(incidentId, { type: "situation", situation });
+        bus.publish(incidentId, { type: "analysis", analysis });
+        const latest = store.getLatestPostmortem(incidentId);
+        if (latest && !latest.stale && latest.analysisRevision < analysis.revision) {
+            const stale = store.markPostmortemStale(incidentId);
+            if (stale) bus.publish(incidentId, { type: "postmortem", postmortem: stale });
+        }
+    }
+
+    /** Lets live analysis pick up anything that arrived while the rebuild ran. */
+    private resumeAfterRebuild(incidentId: string, state: IncidentAnalysisState): void {
+        if (this.states.get(incidentId) !== state || !this.deps.runtimes.get(incidentId).llm) {
+            return;
+        }
+        const status = this.deps.store.getAnalysisStatus(incidentId);
+        if (status.cursorSeq < status.lastSeq) this.scheduleDebounced(incidentId);
+    }
+
     private activity(incidentId: string, level: "info" | "warn", message: string): void {
         const item = this.deps.store.addActivity({ incidentId, level, source: "llm", message });
         this.deps.bus.publish(incidentId, { type: "activity", item });
@@ -436,6 +716,16 @@ interface Processed {
     outcome: BatchOutcome;
     /** The last stored utterance seq when the batch started. */
     lastSeqAtStart: number;
+}
+
+function upsertById<T extends { id: string }>(list: T[], rows: T[]): T[] {
+    const byId = new Map(list.map((item) => [item.id, item]));
+    for (const row of rows) byId.set(row.id, row);
+    return [...byId.values()];
+}
+
+function maxId(rows: { id: string }[]): number {
+    return Math.max(0, ...rows.map((row) => Number.parseInt(row.id.slice(1), 10) || 0));
 }
 
 /** Error text for the dashboard. Never includes model output or transcript text. */

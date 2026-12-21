@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import type { Caption } from "../../../shared/api";
 import type { Utterance } from "../../../shared/domain";
 import { formatTime, pluralize } from "../../lib/format";
+import { inSpokenOrder } from "../../lib/spokenOrder";
 import { Avatar } from "../Avatar";
 import { Icon } from "../Icon";
 import type { EvidenceTarget } from "./evidence";
+import { RecoveredPill } from "./Reconciliation";
 
 interface Props {
     utterances: Utterance[];
@@ -116,10 +118,10 @@ export function TranscriptPanel({
                     tabIndex={0}
                     aria-label="Live transcript"
                 >
-                    {utterances.map((utterance) => (
+                    {inSpokenOrder(utterances).map((utterance) => (
                         <li
                             key={utterance.id}
-                            className={`utterance ${highlighted.has(utterance.id) ? "is-evidence" : ""}`}
+                            className={`utterance ${highlighted.has(utterance.id) ? "is-evidence" : ""} ${utterance.source === "recovered" ? "is-recovered" : ""}`}
                         >
                             <Avatar name={utterance.speaker} />
                             <span className="utterance-body">
@@ -130,6 +132,7 @@ export function TranscriptPanel({
                                     </time>
                                     <span className="utterance-id">{utterance.id}</span>
                                 </span>
+                                {utterance.source === "recovered" && <RecoveredPill />}
                                 <span className="utterance-text">{utterance.text}</span>
                             </span>
                         </li>

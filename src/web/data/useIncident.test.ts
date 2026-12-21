@@ -186,4 +186,31 @@ describe("useIncident stream", () => {
         await vi.advanceTimersByTimeAsync(60_000);
         expect(FakeEventSource.instances).toHaveLength(6);
     });
+
+    it("reloads the snapshot once a reconciliation rebuilt the record", async () => {
+        useIncident("inc1");
+        latestSource().open();
+        await vi.advanceTimersByTimeAsync(0);
+        const summary = {
+            status: "done",
+            capturedLive: 3,
+            storedTranscript: 4,
+            recovered: 1,
+            possibleDuplicates: 0,
+            rebuilt: true,
+            reason: null,
+            finishedAt: "2026-03-04T10:05:00.000Z",
+        };
+        const send = (reconciliation: object) =>
+            latestSource().onmessage?.({
+                data: JSON.stringify({ type: "reconciliation", reconciliation }),
+            } as MessageEvent<string>);
+
+        const loads = client.loads;
+        send({ ...summary, rebuilt: false, recovered: 0 });
+        expect(client.loads).toBe(loads);
+        // Retired action items are not in any event, so the record is reloaded.
+        send(summary);
+        expect(client.loads).toBe(loads + 1);
+    });
 });

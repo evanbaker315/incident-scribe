@@ -12,12 +12,13 @@ import { Analyzer } from "./incidents/analyzer";
 import { CaptionService } from "./incidents/captions";
 import { CatchupService } from "./incidents/catchup";
 import { CommandService } from "./incidents/commands";
-import { Finalizer } from "./incidents/finalize";
+import { DEFAULT_FINALIZE_OPTIONS, Finalizer } from "./incidents/finalize";
 import { HookHub } from "./incidents/hooks";
 import { Ingest } from "./incidents/ingest";
 import { BotLifecycle } from "./incidents/lifecycle";
 import type { WorkflowDeps } from "./incidents/ports";
 import { generatePostmortem } from "./incidents/postmortem";
+import { Reconciler } from "./incidents/reconcile";
 import { RecallMedia } from "./incidents/retention";
 import { Runtimes } from "./incidents/runtime";
 import { ReplayRunner } from "./replay/runner";
@@ -184,6 +185,8 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
     const analyzer = new Analyzer(deps); //            new utterances -> timeline, actions, situation
     const catchup = new CatchupService(deps); //       late joiner -> briefing in meeting chat
     const commands = new CommandService(deps, env.BOT_NAME); // "@scribe ..." in chat -> answer
+    // transcript.done -> fill in lines that never arrived live, rebuild the record
+    const reconciler = new Reconciler({ ...deps, store }, client, analyzer);
     const finalizer = new Finalizer(
         //                 call ended -> postmortem draft
         deps,
@@ -194,8 +197,11 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
             return botId ? webhookEvents.countPendingForBot(botId) : 0;
         },
         (incidentId) => releaseIncident(incidentId),
+        DEFAULT_FINALIZE_OPTIONS,
+        reconciler,
     );
     hooks.add(analyzer);
+    hooks.add(reconciler);
     hooks.add(catchup);
     hooks.add(commands);
     hooks.add(finalizer);
@@ -283,7 +289,16 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
             ),
             createPostmortemRouter({ store, bus, hooks }),
             createOutputsRouter(outputs),
-            createRetentionRouter({ media: new RecallMedia({ store, bus, runtimes, client }) }),
+            createRetentionRouter({
+                store,
+                media: new RecallMedia({
+                    store,
+                    bus,
+                    runtimes,
+                    client,
+                    isReconciling: (incidentId) => reconciler.isRunning(incidentId),
+                }),
+            }),
         ],
         dashboardDir:
             options.dashboardDir === undefined ? DEFAULT_DASHBOARD_DIR : options.dashboardDir,
