@@ -11,7 +11,7 @@ coverage/
 !.env.example
 
 # Local databases
-data/
+/data/
 *.db
 *.db-journal
 *.db-shm
