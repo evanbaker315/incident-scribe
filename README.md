@@ -56,7 +56,7 @@ Incident analysis (turning transcript into structured incident data) happens in 
       │  Recall bot joins as a participant
       ▼
  Recall.ai
-      │  real-time webhooks: transcript.data, participant join/leave, chat_message
+      │  real-time webhooks: transcript.data (+ partial_data), participant join/leave, chat_message
       │  status webhooks:    bot.joining_call … bot.call_ended, bot.done
       ▼
  tunnel ──▶ webhook listener :4000      only /webhooks/recall/* is exposed
@@ -98,6 +98,10 @@ The webhook listener and the dashboard API are separate listeners on purpose. On
 | 9. Write the postmortem when the call ends | `src/server/incidents/finalize.ts`, `src/server/incidents/postmortem.ts` |
 
 `src/server/incidents/ports.ts` describes the interfaces between these steps.
+
+### Live captions
+
+The bot also subscribes to `transcript.partial_data`: Recall's in-progress guess at what someone is saying, revised several times a second until the final `transcript.data` arrives. These take a shortcut at step 2. They are verified like every webhook, but not stored (a retry is dropped by an in-memory list of recent `webhook-id`s), and at step 4 `ingest.ts` hands them to `src/server/incidents/captions.ts` instead of the store. That module publishes `caption` and `caption_clear` stream events and nothing else, so partials never reach the transcript, the analyzer or a snapshot. A caption is keyed by speaker and first-word start time; a late partial for text that is already final is ignored, a final clears only the caption it replaces, and a caption with no update for 8 seconds is cleared on the incident's clock. Replay emits the same partials word by word.
 
 ## Live mode on Google Meet
 
@@ -175,7 +179,7 @@ Admit each speaker bot from the Meet lobby. Speaker bots are billed like any oth
 - The bot's own chat messages are not echoed back as events, so a sent message can be shown as "accepted by Recall" but not confirmed as seen.
 - Incoming chat messages arrive as `participant_events.chat_message`.
 - People already in the call get a `participant_events.join` when recording starts; the catch-up ignores that initial roster.
-- On rejoin, Meet gives a participant a new ID. Signed-in users also carry a stable `static_participant_id`.
+- On rejoin, Meet gives a participant a new ID. Signed-in users also carry a stable `static_participant_id`, so `catchup.ts` remembers who it briefed by that ID and a signed-in rejoin is not briefed twice. Guests have no static ID; a guest who rejoins is treated as new and only the 45-second cooldown between briefings holds back a repeat.
 - With `video_mixed_mp4: null` the recording keeps only the transcript, participant events and meeting metadata.
 
 ## Replay mode
@@ -192,6 +196,7 @@ Signature verification is not part of the replay path; it has its own tests.
 
 - **Recall** stores the recording for 24 hours (`retention: {type: "timed", hours: 24}`), with video turned off. To delete it sooner, call [Delete Bot Media](https://docs.recall.ai/reference/bot_delete_media_create).
 - **This app** stores transcripts in `data/incident-scribe.db`. Delete an incident from the dashboard, or delete the file.
+- **Raw webhook bodies** are kept only for debugging. At startup and every hour, `src/server/store/payloadExpiry.ts` replaces them with `{"expired": true}`: after 24 hours for unmatched events (other bots in your Recall workspace) and 7 days for processed ones, configurable with `EXPIRE_UNMATCHED_PAYLOADS_AFTER_HOURS` and `EXPIRE_PROCESSED_PAYLOADS_AFTER_HOURS`. Rows are never deleted, so a late retry is still recognized by its `webhook-id`.
 - **The Anthropic API** receives transcript excerpts and the incident record for analysis.
 - For zero data retention on Recall's side, set `recording_config.retention` to `null` in `src/server/recall/client.ts`. Recall then keeps nothing, so anything the app fails to receive in real time cannot be recovered later. See [Zero Data Retention](https://docs.recall.ai/docs/zero-data-retention).
 

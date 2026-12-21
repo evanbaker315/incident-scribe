@@ -10,6 +10,9 @@ import type { Db } from "./db";
  */
 
 export type WebhookEventStatus = "pending" | "processed" | "unmatched" | "failed";
+
+/** What an expired body is replaced with. The row, and so its webhook-id, stays. */
+export const EXPIRED_BODY = JSON.stringify({ expired: true });
 export type WebhookRoute = "realtime" | "status";
 
 export interface WebhookEvent {
@@ -25,6 +28,8 @@ export interface WebhookEvent {
     incidentId: string | null;
     receivedAt: string;
     processedAt: string | null;
+    /** Set once the body was replaced by EXPIRED_BODY. */
+    bodyExpiredAt: string | null;
 }
 
 export interface NewWebhookEvent {
@@ -76,7 +81,9 @@ export class WebhookEventStore {
     listUnmatchedForBot(botId: string): WebhookEvent[] {
         const rows = this.db
             .prepare(
-                "SELECT * FROM webhook_events WHERE status = 'unmatched' AND bot_id = ? ORDER BY arrival",
+                `SELECT * FROM webhook_events
+                 WHERE status = 'unmatched' AND bot_id = ? AND body_expired_at IS NULL
+                 ORDER BY arrival`,
             )
             .all(botId) as WebhookEventRow[];
         return rows.map(toWebhookEvent);
@@ -128,6 +135,23 @@ export class WebhookEventStore {
         this.setStatus(webhookId, "failed", { incidentId: null, at, error });
     }
 
+    /**
+     * Replaces the bodies of unmatched events received before
+     * `unmatchedBefore` and processed events received before
+     * `processedBefore` with EXPIRED_BODY. Pending and failed events keep
+     * theirs. Returns how many bodies were expired.
+     */
+    expireBodies(args: { unmatchedBefore: string; processedBefore: string; at: string }): number {
+        return this.db
+            .prepare(
+                `UPDATE webhook_events SET body = ?, body_expired_at = ?
+                 WHERE body_expired_at IS NULL
+                   AND ((status = 'unmatched' AND received_at < ?)
+                     OR (status = 'processed' AND received_at < ?))`,
+            )
+            .run(EXPIRED_BODY, args.at, args.unmatchedBefore, args.processedBefore).changes;
+    }
+
     private setStatus(
         webhookId: string,
         status: WebhookEventStatus,
@@ -156,6 +180,7 @@ interface WebhookEventRow {
     incident_id: string | null;
     received_at: string;
     processed_at: string | null;
+    body_expired_at: string | null;
 }
 
 function toWebhookEvent(row: WebhookEventRow): WebhookEvent {
@@ -172,5 +197,6 @@ function toWebhookEvent(row: WebhookEventRow): WebhookEvent {
         incidentId: row.incident_id,
         receivedAt: row.received_at,
         processedAt: row.processed_at,
+        bodyExpiredAt: row.body_expired_at,
     };
 }

@@ -2,7 +2,8 @@
  * The simulated incident: a fictional payments-API outage, written as a
  * script and turned into webhook payloads with the same shape Recall sends
  * from a real Google Meet call (API v1.11). Replay feeds these payloads
- * through the same normalize-and-ingest path as live webhooks.
+ * through the same normalize-and-ingest path as live webhooks, including the
+ * word-by-word partial transcripts behind live captions.
  *
  * Everything here is invented. Times are seconds from the start of the
  * simulation.
@@ -105,7 +106,7 @@ export function buildScenario(botId: string, startMs: number): ScenarioEvent[] {
     const iso = (atSec: number) => new Date(startMs + atSec * 1000).toISOString();
     const relative = (atSec: number) => Math.max(0, atSec - RECORDING_STARTS_AT);
 
-    return SCRIPT.map((step): ScenarioEvent => {
+    return SCRIPT.map((step): ScenarioEvent | ScenarioEvent[] => {
         if ("status" in step) {
             return {
                 atSec: step.at,
@@ -138,22 +139,34 @@ export function buildScenario(botId: string, startMs: number): ScenarioEvent[] {
             };
         }
         if ("say" in step) {
-            return {
-                atSec: step.at + speechSeconds(step.text) + 1, // finalized ~1 s after speech ends
+            const spoken = words(step.text, step.at, relative, iso);
+            const transcript = (event: string, atSec: number, upTo: number): ScenarioEvent => ({
+                atSec,
                 route: "realtime",
                 payload: {
-                    event: "transcript.data",
+                    event,
                     data: {
                         bot,
                         recording,
                         transcript: { id: `${botId}-transcript`, metadata: {} },
-                        data: {
-                            words: words(step.text, step.at, relative, iso),
-                            participant: participant(step.say),
-                        },
+                        data: { words: spoken.slice(0, upTo), participant: participant(step.say) },
                     },
                 },
-            };
+            });
+            const wordSec = speechSeconds(step.text) / spoken.length;
+            return [
+                // Live caption text grows word by word while the person speaks,
+                // each partial arriving a moment after its last word ends.
+                ...spoken.map((_, i) =>
+                    transcript("transcript.partial_data", step.at + (i + 1) * wordSec + 0.3, i + 1),
+                ),
+                // Finalized ~1 s after speech ends.
+                transcript(
+                    "transcript.data",
+                    step.at + speechSeconds(step.text) + 1,
+                    spoken.length,
+                ),
+            ];
         }
         const person = "join" in step ? step.join : "leave" in step ? step.leave : step.chat;
         const action = "join" in step ? "join" : "leave" in step ? "leave" : "chat_message";
@@ -174,7 +187,9 @@ export function buildScenario(botId: string, startMs: number): ScenarioEvent[] {
                 },
             },
         };
-    }).sort((a, b) => a.atSec - b.atSec);
+    })
+        .flat()
+        .sort((a, b) => a.atSec - b.atSec);
 }
 
 /** Length of the simulation in seconds. */

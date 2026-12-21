@@ -39,6 +39,14 @@ const EnvSchema = z.object({
     APP_PORT: port(4001),
 
     DATABASE_PATH: z.string().trim().min(1).default("./data/incident-scribe.db"),
+
+    // Stored webhook bodies are replaced with {"expired":true} after this
+    // many hours (rows are kept so retries are still recognized).
+    EXPIRE_UNMATCHED_PAYLOADS_AFTER_HOURS: z.coerce.number().positive().default(24),
+    EXPIRE_PROCESSED_PAYLOADS_AFTER_HOURS: z.coerce
+        .number()
+        .positive()
+        .default(24 * 7),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

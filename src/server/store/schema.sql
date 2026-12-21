@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS webhook_events (
     incident_id  TEXT,                               -- set once matched
     received_at  TEXT NOT NULL,
     processed_at TEXT
+    -- body_expired_at TEXT is added by migrate() in db.ts: set when the body
+    -- was replaced by {"expired":true}. The row itself is never deleted.
 );
 CREATE INDEX IF NOT EXISTS webhook_events_by_status ON webhook_events (status, arrival);
 CREATE INDEX IF NOT EXISTS webhook_events_by_bot ON webhook_events (bot_id, status);

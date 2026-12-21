@@ -786,6 +786,7 @@ function toUtterance(row: UtteranceRow): Utterance {
 interface ParticipantRow {
     incident_id: string;
     id: string;
+    stable_id: string | null;
     name: string;
     is_host: number;
     is_bot: number;
@@ -796,6 +797,7 @@ interface ParticipantRow {
 function toParticipant(row: ParticipantRow): Participant {
     return {
         id: row.id,
+        stableId: row.stable_id,
         incidentId: row.incident_id,
         name: row.name,
         isHost: row.is_host === 1,

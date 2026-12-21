@@ -39,9 +39,15 @@ function incident(overrides: Partial<Incident> = {}): Incident {
     };
 }
 
-function person(id: string, name: string, isBot = false): Participant {
+function person(
+    id: string,
+    name: string,
+    isBot = false,
+    stableId: string | null = null,
+): Participant {
     return {
         id,
+        stableId,
         incidentId: "inc-1",
         name,
         isHost: false,
@@ -183,6 +189,12 @@ describe("decideCatchup", () => {
         ).toBe("skip");
     });
 
+    it("skips someone who was already briefed", () => {
+        expect(
+            decideCatchup({ ...base, alreadyBriefed: true, nowMs: RECORDING_AT + 60_000 }),
+        ).toEqual({ action: "skip", reason: "already briefed before rejoining" });
+    });
+
     it("waits instead of skipping when the join comes before there is enough context", () => {
         expect(decideCatchup({ ...base, hasContext: false, nowMs: RECORDING_AT + 60_000 })).toEqual(
             { action: "wait_for_context" },
@@ -270,6 +282,40 @@ describe("CatchupService", () => {
         toggled.state.incident = incident({ autoCatchup: false });
         await toggled.scheduler.advanceBy(10_000);
         expect(toggled.sent).toHaveLength(0);
+    });
+
+    it("does not brief a signed-in participant again when they rejoin with a new ID", async () => {
+        const h = harness();
+        await h.scheduler.advanceTo(RECORDING_AT + 60_000);
+        h.join(person("p1", "Priya Shah", false, "static-priya"));
+        await h.scheduler.advanceBy(5_000);
+        expect(h.sent).toHaveLength(1);
+
+        // Meet assigns a new participant ID on rejoin; the static ID stays.
+        h.leave("p1");
+        await h.scheduler.advanceBy(DEFAULT_CATCHUP_OPTIONS.cooldownMs);
+        h.join(person("p7", "Priya Shah", false, "static-priya"));
+        await h.scheduler.advanceBy(DEFAULT_CATCHUP_OPTIONS.cooldownMs * 2);
+        expect(h.sent).toHaveLength(1);
+        expect(h.scheduler.pending).toBe(0);
+    });
+
+    it("falls back to the cooldown when a guest without a static ID rejoins", async () => {
+        const h = harness();
+        await h.scheduler.advanceTo(RECORDING_AT + 60_000);
+        h.join(person("g1", "Guest", false, null));
+        await h.scheduler.advanceBy(5_000);
+        expect(h.sent).toHaveLength(1);
+
+        // Indistinguishable from a new person, so only the cooldown holds it back.
+        h.leave("g1");
+        h.join(person("g2", "Guest", false, null));
+        await h.scheduler.advanceBy(DEFAULT_CATCHUP_OPTIONS.cooldownMs - 10_000);
+        expect(h.sent).toHaveLength(1);
+
+        await h.scheduler.advanceBy(10_000);
+        expect(h.sent).toHaveLength(2);
+        expect(h.sent[1]).toContain("Welcome, Guest.");
     });
 
     it("records a failed send instead of throwing", async () => {

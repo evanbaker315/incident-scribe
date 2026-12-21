@@ -4,6 +4,7 @@ import type { Capabilities } from "../shared/api";
 import { liveMode, publicBaseUrl, type Env } from "./config/env";
 import { createApiApp, type ManualActions } from "./http/api";
 import { Analyzer } from "./incidents/analyzer";
+import { CaptionService } from "./incidents/captions";
 import { CatchupService } from "./incidents/catchup";
 import { CommandService } from "./incidents/commands";
 import { Finalizer } from "./incidents/finalize";
@@ -21,6 +22,7 @@ import { RecallClient } from "./recall/client";
 import { createRecallWebhookRouter, RecallWebhookInbox } from "./recall/webhooks";
 import { openDatabase, type Db } from "./store/db";
 import { SqliteIncidentStore } from "./store/incidentStore";
+import { PayloadExpiry } from "./store/payloadExpiry";
 import { WebhookEventStore } from "./store/webhookEvents";
 
 /**
@@ -73,6 +75,8 @@ export interface IncidentScribeServer {
     apiApp: Express;
     /** Runs the simulated incident. */
     replay: ReplayRunner;
+    /** Replaces old stored webhook bodies with {"expired":true}. */
+    payloadExpiry: PayloadExpiry;
     /** Recovery work to run once at startup. */
     recover(): Promise<void>;
 }
@@ -94,6 +98,14 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
             incidentId ? runtimes.get(incidentId).scheduler.now() : (options.now ?? Date.now)(),
     });
     const webhookEvents = new WebhookEventStore(db);
+    const payloadExpiry = new PayloadExpiry(
+        webhookEvents,
+        {
+            unmatchedAfterHours: env.EXPIRE_UNMATCHED_PAYLOADS_AFTER_HOURS,
+            processedAfterHours: env.EXPIRE_PROCESSED_PAYLOADS_AFTER_HOURS,
+        },
+        options.now,
+    );
 
     const client =
         live.enabled && env.RECALL_REGION && env.RECALL_API_KEY
@@ -112,7 +124,8 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         scheduler: options.scheduler,
     });
 
-    const ingest = new Ingest({ store, bus, hooks, runtimes, botName: env.BOT_NAME });
+    const captions = new CaptionService({ store, bus, runtimes }); // partial transcripts -> live captions
+    const ingest = new Ingest({ store, bus, hooks, runtimes, captions, botName: env.BOT_NAME });
     const inbox = new RecallWebhookInbox({
         events: webhookEvents,
         store,
@@ -154,6 +167,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
     hooks.add(catchup);
     hooks.add(commands);
     hooks.add(finalizer);
+    hooks.add(captions);
 
     // Each workflow module keeps timers and small caches per incident. Release
     // them once an incident is finished (the finalizer calls this when its
@@ -164,6 +178,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         catchup.dispose(incidentId);
         commands.dispose(incidentId);
         finalizer.dispose(incidentId);
+        captions.dispose(incidentId);
     }
     // A failed incident never reaches the finalizer, so release it here.
     hooks.add({
@@ -234,6 +249,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         lifecycle,
         manual,
         replay,
+        payloadExpiry,
         webhookApp,
         apiApp,
         async recover() {
@@ -241,6 +257,9 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
             await inbox.resumePending();
             // Incidents whose Create Bot outcome was never recorded.
             await lifecycle.reconcileRequesting();
+            // Old webhook bodies, now and every hour after.
+            payloadExpiry.runOnce();
+            payloadExpiry.startHourly();
             // Incidents whose postmortem was not written: the finalizer's wait
             // and its model call do not survive a restart, so start them over.
             for (const incident of store.listIncidentsInState("finalizing")) {
