@@ -121,7 +121,7 @@ transcript.data   msg_3NnT…   19:38:48
 
 It also lists every model call (purpose, model, latency, tokens, outcome; never the prompt), the speech-to-webhook latency (p50/p95), Recall's bot status history, signatures rejected per route, unmatched events, and the Create Bot request as a curl command with `$RECALL_API_KEY`, `$MEETING_URL` and `$PUBLIC_URL` placeholders.
 
-It is safe to screen-share by default: names become initials, transcript and chat text become word counts, meeting URLs keep only the host, the tunnel host is masked and pre-signed download URLs are removed (`src/server/recall/redact.ts`). **Reveal raw payload** shows one event's original body, only to a request from this machine (`?reveal=1`).
+It is safe to screen-share by default: names become initials, transcript and chat text become word counts, meeting URLs keep only the host, the tunnel host is masked, pre-signed download URLs are removed, every `metadata` value except `incident_id` is removed (other apps' bots show up as unmatched events) and e-mail addresses are removed from every string (`src/server/recall/redact.ts`). Free text under a field the rules do not know is otherwise shown as is. **Reveal raw payload** shows one event's original body, only to a request from this machine (`?reveal=1`).
 
 ### Editing the postmortem
 
@@ -203,7 +203,7 @@ Set `SLACK_WEBHOOK_URL` (a Slack [incoming webhook](https://api.slack.com/messag
 2. **Each catch-up** Recall accepted for meeting chat (`catchupSent`). A failed chat send is never mirrored.
 3. **The postmortem draft, once**: the first complete, model-generated revision (`postmortemSaved`). Regenerations and edits are not reposted; **Post postmortem again** does that on request.
 
-Meeting text is untrusted, so mentions are defused before posting: Slack text is escaped (`&`, `<`, `>`), `@here` / `@channel` / `@everyone` are broken with a zero-width space, and the request sets `parse: "none"`; Discord gets `allowed_mentions: {parse: []}`, the same `@everyone` / `@here` treatment, and escaped Markdown links. Text is trimmed to each platform's limits.
+Meeting text is untrusted, so mentions are defused before posting: Slack text is escaped (`&`, `<`, `>`), `@here` / `@channel` / `@everyone` are broken with a zero-width space, and the request sets `parse: "none"`; Discord gets `allowed_mentions: {parse: []}`, the same `@everyone` / `@here` treatment, and every `[`, `]` and `\` backslash-escaped so no masked Markdown link can form. Text is trimmed to each platform's limits.
 
 **Delivery is best-effort, not exactly-once.** Each decision to post is stored in `output_deliveries` under a unique key (`{incidentId}:{target}:{event}:{sourceId}`), so a repeated app event (a retried webhook, a regenerated report) never sends twice. A 429 or 5xx is retried up to three times, honoring `Retry-After`. But if the request went out and no response came back, the app can't know whether it was posted: the delivery is marked **ambiguous**, is not retried automatically, and can be sent again by hand (which may duplicate it). Failures and ambiguous deliveries also appear in the incident's activity.
 
@@ -244,7 +244,7 @@ Signature verification is not part of the replay path; it has its own tests.
 
 - **Recall** stores the recording media for 24 hours (`retention: {type: "timed", hours: 24}`), with video turned off. "Delete Recall media now" on a finished incident deletes it sooner ([Delete Bot Media](https://docs.recall.ai/reference/bot_delete_media_create)).
 - **This app** stores transcripts in `data/incident-scribe.db`. Delete an incident from the dashboard, or delete the file.
-- **Raw webhook bodies** are kept only for debugging. At startup and every hour, `src/server/store/payloadExpiry.ts` replaces them with `{"expired": true}`: after 24 hours for unmatched events (other bots in your Recall workspace) and 7 days for processed ones, configurable with `EXPIRE_UNMATCHED_PAYLOADS_AFTER_HOURS` and `EXPIRE_PROCESSED_PAYLOADS_AFTER_HOURS`. Rows are never deleted, so a late retry is still recognized by its `webhook-id`.
+- **Raw webhook bodies** are kept only for debugging. At startup and every hour, `src/server/store/payloadExpiry.ts` replaces them with `{"expired": true}`: after 24 hours for unmatched events (other bots in your Recall workspace) and 7 days for processed and failed ones, configurable with `EXPIRE_UNMATCHED_PAYLOADS_AFTER_HOURS` and `EXPIRE_PROCESSED_PAYLOADS_AFTER_HOURS` (the second covers failed events too). Pending events keep their bodies until they are processed, because startup recovery replays them from the stored body. Rows are never deleted, so a late retry is still recognized by its `webhook-id`.
 - **The Anthropic API** receives transcript excerpts and the incident record for analysis.
 
 ### Zero data retention

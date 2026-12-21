@@ -74,23 +74,30 @@ async function seeded() {
 }
 
 describe("webhook payload expiry", () => {
-    it("expires unmatched bodies after a day and processed ones after a week", async () => {
+    it("expires unmatched bodies after a day and processed and failed ones after a week", async () => {
         const { server, ids, expiryAt } = await seeded();
 
         expect(expiryAt(NOW_MS + 2 * DAY).runOnce()).toBe(1);
         expect(server.webhookEvents.get(ids.unmatched)?.body).toBe(EXPIRED_BODY);
         expect(server.webhookEvents.get(ids.processed)?.body).not.toBe(EXPIRED_BODY);
+        expect(server.webhookEvents.get("msg_failed")?.body).not.toBe(EXPIRED_BODY);
 
-        expect(expiryAt(NOW_MS + 8 * DAY).runOnce()).toBe(1);
-        expect(server.webhookEvents.get(ids.processed)?.body).toBe(EXPIRED_BODY);
-        expect(server.webhookEvents.get(ids.processed)?.bodyExpiredAt).toBe(
-            new Date(NOW_MS + 8 * DAY).toISOString(),
-        );
+        expect(expiryAt(NOW_MS + 8 * DAY).runOnce()).toBe(2);
+        for (const id of [ids.processed, "msg_failed"]) {
+            expect(server.webhookEvents.get(id)?.body).toBe(EXPIRED_BODY);
+            expect(server.webhookEvents.get(id)?.bodyExpiredAt).toBe(
+                new Date(NOW_MS + 8 * DAY).toISOString(),
+            );
+        }
+        // A failed event keeps its status and error for diagnostics.
+        expect(server.webhookEvents.get("msg_failed")).toMatchObject({
+            status: "failed",
+            lastError: "boom",
+        });
 
-        // Pending and failed events keep their bodies, however old.
+        // Pending events keep their bodies, however old: startup recovery needs them.
         expect(expiryAt(NOW_MS + 30 * DAY).runOnce()).toBe(0);
         expect(server.webhookEvents.get("msg_pending")?.body).not.toBe(EXPIRED_BODY);
-        expect(server.webhookEvents.get("msg_failed")?.body).not.toBe(EXPIRED_BODY);
         // An expired body is not expired again.
         expect(server.webhookEvents.get(ids.unmatched)?.bodyExpiredAt).toBe(
             new Date(NOW_MS + 2 * DAY).toISOString(),

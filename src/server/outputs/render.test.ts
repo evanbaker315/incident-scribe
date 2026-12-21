@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { DiscordTarget, DISCORD_CONTENT_LIMIT, DISCORD_DESCRIPTION_LIMIT } from "./discord";
+import {
+    DiscordTarget,
+    DISCORD_CONTENT_LIMIT,
+    DISCORD_DESCRIPTION_LIMIT,
+    discordEscape,
+} from "./discord";
 import { SlackTarget, SLACK_TEXT_LIMIT } from "./slack";
 import { parseRetryAfter, truncate, type OutputMessage } from "./target";
 
@@ -70,6 +75,24 @@ describe("Discord rendering", () => {
         expect(json).not.toMatch(/@(here|everyone)/);
         expect(payload.embeds[0].description).not.toContain("[the dashboard](");
         expect(payload.embeds[0].description).toContain("\\[the dashboard\\](https://evil.example");
+    });
+
+    it("escapes every bracket and backslash, so nested or pre-escaped links stay inert", () => {
+        expect(discordEscape("see [[status page]](https://evil.example)")).toBe(
+            "see \\[\\[status page\\]\\](https://evil.example)",
+        );
+        // A backslash in the input must not cancel the escape added after it.
+        expect(discordEscape("\\[status\\](https://evil.example)")).toBe(
+            "\\\\\\[status\\\\\\](https://evil.example)",
+        );
+        expect(discordEscape("[a [b] c](https://evil.example) ]]")).toBe(
+            "\\[a \\[b\\] c\\](https://evil.example) \\]\\]",
+        );
+        // No unescaped bracket survives: each one is preceded by an odd number of backslashes.
+        const out = discordEscape("x [[y]](u) \\\\[z](u) [w]\\(u)");
+        for (const match of out.matchAll(/(\\*)[[\]]/g)) {
+            expect(match[1].length % 2).toBe(1);
+        }
     });
 
     it("trims content to 2,000 and the embed description to 4,096 characters", () => {

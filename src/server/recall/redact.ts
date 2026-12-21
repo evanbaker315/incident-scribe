@@ -8,13 +8,21 @@
  *   meeting URLs and other URLs  -> host only ("https://meet.google.com/…")
  *   the tunnel host (PUBLIC_URL) -> "[tunnel]"
  *   pre-signed download URLs     -> removed
- *   e-mail addresses, meeting codes -> removed
+ *   metadata values              -> removed, except metadata.incident_id
+ *   e-mail addresses             -> removed from every string, under any key
+ *   meeting codes and passwords  -> removed
  *   IDs, event names, status codes and timestamps -> kept
  *
- * The rules go by field name and value shape rather than by event type, so a
- * payload this app does not know yet is still redacted.
+ * Most rules go by field name; URLs and e-mail addresses are also caught by
+ * value shape. None depend on the event type, so a payload this app does not
+ * know yet gets the same treatment. Free text under a key these rules do not
+ * know is still shown (minus e-mails, URLs and the tunnel host). That is why
+ * metadata is removed wholesale: the status endpoint receives events for every
+ * bot in the Recall workspace, and other apps store whatever they like there.
+ *
  * Recall documents download URLs under keys ending in "download_url"
- * (https://docs.recall.ai/docs/receive-a-recording, meeting-participants-events).
+ * (https://docs.recall.ai/docs/receive-a-recording, meeting-participants-events)
+ * and a metadata object on bots and artifacts (bot, recording, realtime_endpoint).
  */
 
 export interface RedactOptions {
@@ -25,6 +33,12 @@ export interface RedactOptions {
 const NAME_KEYS = new Set(["name", "bot_name", "speaker", "sender"]);
 const TEXT_KEYS = new Set(["text", "message"]);
 const REMOVED_KEYS = new Set(["email", "meeting_id", "meeting_password", "password"]);
+/** The metadata this app sets on its own bots (recall/client.ts); diagnostics needs it. */
+const KEPT_METADATA_KEYS = new Set(["incident_id"]);
+const METADATA_REMOVED = "[metadata removed]";
+const EMAIL_REMOVED = "[e-mail removed]";
+// Deliberately loose: a false positive hides a little text, a miss leaks an address.
+const EMAIL_PATTERN = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 
 /** Query parameters that mark a URL as pre-signed (S3, CloudFront, GCS, Azure). */
 const SIGNING_PARAMS = [
@@ -44,6 +58,7 @@ export function redactPayload(body: unknown, options: RedactOptions): unknown {
 }
 
 function redactValue(value: unknown, key: string | null, options: RedactOptions): unknown {
+    if (key?.toLowerCase() === "metadata" && value !== null) return redactMetadata(value, options);
     if (Array.isArray(value)) {
         // Transcript words: one object per word, each with its text.
         if (key === "words") return wordCount(value.length);
@@ -62,7 +77,22 @@ function redactValue(value: unknown, key: string | null, options: RedactOptions)
     if (NAME_KEYS.has(field)) return initials(value);
     if (TEXT_KEYS.has(field)) return wordCount(countWords(value));
     if (/^https?:\/\//i.test(value)) return redactUrl(value, options);
-    return maskTunnel(value, options);
+    return scrubEmails(maskTunnel(value, options));
+}
+
+/** Keeps each key, so the shape stays visible, but not what another app stored. */
+function redactMetadata(value: unknown, options: RedactOptions): unknown {
+    if (typeof value !== "object" || Array.isArray(value)) return METADATA_REMOVED;
+    return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+            k,
+            KEPT_METADATA_KEYS.has(k) ? redactValue(v, k, options) : METADATA_REMOVED,
+        ]),
+    );
+}
+
+export function scrubEmails(text: string): string {
+    return text.replace(EMAIL_PATTERN, EMAIL_REMOVED);
 }
 
 /** "Jordan Lee" -> "J.L."; a name with no letters becomes "?". */

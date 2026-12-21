@@ -107,4 +107,70 @@ describe("payload redaction", () => {
             redactPayload({ email: "a@b.example", meeting_id: "abc-defg-hij" }, options),
         ).toEqual({ email: "[removed]", meeting_id: "[removed]" });
     });
+
+    it("removes every metadata value except incident_id", () => {
+        // Another app's bot in the same Recall workspace, seen on the status endpoint.
+        const out = redactPayload(
+            {
+                event: "bot.done",
+                data: {
+                    bot: {
+                        id: "bot_other",
+                        metadata: {
+                            user_email: "jordan.lee@example.com",
+                            meeting_title: "Acme layoffs planning",
+                            customer: "Jordan Lee",
+                            seats: 12,
+                            nested: { note: "board only" },
+                            incident_id: "inc_abc",
+                        },
+                    },
+                    recording: { id: "rec_1", metadata: { project: "Acme" } },
+                    realtime_endpoint: { id: "re_1", metadata: ["Acme", "layoffs"] },
+                },
+            },
+            options,
+        );
+        expect(out).toEqual({
+            event: "bot.done",
+            data: {
+                bot: {
+                    id: "bot_other",
+                    metadata: {
+                        user_email: "[metadata removed]",
+                        meeting_title: "[metadata removed]",
+                        customer: "[metadata removed]",
+                        seats: "[metadata removed]",
+                        nested: "[metadata removed]",
+                        incident_id: "inc_abc",
+                    },
+                },
+                recording: { id: "rec_1", metadata: { project: "[metadata removed]" } },
+                realtime_endpoint: { id: "re_1", metadata: "[metadata removed]" },
+            },
+        });
+        expect(JSON.stringify(out)).not.toMatch(/jordan|acme|layoffs|board/i);
+    });
+
+    it("removes e-mail addresses from any string, under any key", () => {
+        const out = redactPayload(
+            {
+                data: {
+                    sub_code: "kicked by jordan.lee@example.com",
+                    unknown_field: "contact ops+oncall@payments.example.co.uk or Priya",
+                    list: ["priya@example.test"],
+                    metadata: { incident_id: "inc_abc a@b.example" },
+                },
+            },
+            options,
+        );
+        expect(out).toEqual({
+            data: {
+                sub_code: "kicked by [e-mail removed]",
+                unknown_field: "contact [e-mail removed] or Priya",
+                list: ["[e-mail removed]"],
+                metadata: { incident_id: "inc_abc [e-mail removed]" },
+            },
+        });
+    });
 });

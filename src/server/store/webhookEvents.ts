@@ -149,9 +149,9 @@ export class WebhookEventStore {
 
     /**
      * Replaces the bodies of unmatched events received before
-     * `unmatchedBefore` and processed events received before
-     * `processedBefore` with EXPIRED_BODY. Pending and failed events keep
-     * theirs. Returns how many bodies were expired.
+     * `unmatchedBefore`, and of processed and failed events received before
+     * `processedBefore`, with EXPIRED_BODY. Pending events keep theirs: startup
+     * recovery replays them from the body. Returns how many bodies were expired.
      */
     expireBodies(args: { unmatchedBefore: string; processedBefore: string; at: string }): number {
         return this.db
@@ -159,7 +159,7 @@ export class WebhookEventStore {
                 `UPDATE webhook_events SET body = ?, body_expired_at = ?
                  WHERE body_expired_at IS NULL
                    AND ((status = 'unmatched' AND received_at < ?)
-                     OR (status = 'processed' AND received_at < ?))`,
+                     OR (status IN ('processed', 'failed') AND received_at < ?))`,
             )
             .run(EXPIRED_BODY, args.at, args.unmatchedBefore, args.processedBefore).changes;
     }
