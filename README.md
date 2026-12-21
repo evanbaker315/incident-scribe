@@ -140,6 +140,21 @@ cp .env.example .env
 6. Have someone join late: a catch-up appears in meeting chat a few seconds later. Try `@scribe status` in chat.
 7. Click **Stop capture** (or end the meeting). The postmortem draft is written once the last events have arrived and been analyzed.
 
+### Testing a live call on your own
+
+You need speech in the meeting, and a second person to test the late-joiner catch-up. `scripts/speaker-bot.ts` stands in for both: it sends an extra Recall bot that speaks scripted lines with text-to-speech (macOS `say` and ffmpeg; uses the [Output Audio](https://docs.recall.ai/docs/output-audio-in-meetings) endpoint).
+
+```sh
+npm run speaker -- https://meet.google.com/abc-defg-hij "Jordan Lee" \
+  "We're seeing checkout errors since ten forty." \
+  "One theory is the new retry logic, but we have not confirmed that." \
+  "Let's roll back to the previous version. I will start the rollback now."
+# a minute later, in another terminal: the late joiner
+npm run speaker -- https://meet.google.com/abc-defg-hij "Alex Kim" "Hi, this is Alex." "@pause 20" "The error rate is back to normal."
+```
+
+Admit each speaker bot from the Meet lobby. Speaker bots are billed like any other bot and store nothing (`retention: null`).
+
 ## Design decisions
 
 - **Evidence over trust.** Every timeline entry, action and root-cause statement cites transcript lines, and consequential claims carry a verbatim quote. Click an entry to see its source lines highlighted.

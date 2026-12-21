@@ -17,7 +17,8 @@
         "test": "vitest run",
         "typecheck": "tsc --noEmit",
         "lint": "eslint .",
-        "format": "prettier --write ."
+        "format": "prettier --write .",
+        "speaker": "tsx scripts/speaker-bot.ts"
     },
     "dependencies": {
         "@anthropic-ai/sdk": "^1.23.0",
