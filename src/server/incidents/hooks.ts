@@ -1,4 +1,11 @@
-import type { ChatMessage, Incident, Participant, Utterance } from "../../shared/domain";
+import type { ReconciliationSummary } from "../../shared/api";
+import type {
+    ChatMessage,
+    Incident,
+    Participant,
+    Postmortem,
+    Utterance,
+} from "../../shared/domain";
 import type { WorkflowHooks } from "./ports";
 
 /**
@@ -38,6 +45,18 @@ export class HookHub implements WorkflowHooks {
 
     stateChanged(incidentId: string, incident: Incident): void {
         this.emit("stateChanged", (l) => l.stateChanged?.(incidentId, incident));
+    }
+
+    catchupSent(incidentId: string, message: ChatMessage): void {
+        this.emit("catchupSent", (l) => l.catchupSent?.(incidentId, message));
+    }
+
+    postmortemSaved(incidentId: string, postmortem: Postmortem): void {
+        this.emit("postmortemSaved", (l) => l.postmortemSaved?.(incidentId, postmortem));
+    }
+
+    reconciliationFinished(incidentId: string, summary: ReconciliationSummary): void {
+        this.emit("reconciliationFinished", (l) => l.reconciliationFinished?.(incidentId, summary));
     }
 
     private emit(name: keyof WorkflowHooks, call: (listener: HookListener) => void): void {

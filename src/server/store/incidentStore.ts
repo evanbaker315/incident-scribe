@@ -704,7 +704,9 @@ export class SqliteIncidentStore implements IncidentStore {
 // Row types and mapping between snake_case columns and the domain types
 // ---------------------------------------------------------------------------
 
-const INCIDENT_COLUMNS: Record<keyof Omit<Incident, "id">, string> = {
+// `retention` and `outputs` are added with their features (ZDR, external
+// outputs); until then they are not stored and read back as missing.
+const INCIDENT_COLUMNS: Record<keyof Omit<Incident, "id" | "retention" | "outputs">, string> = {
     title: "title",
     service: "service",
     severity: "severity",

@@ -127,6 +127,7 @@ export async function generatePostmortem(
         generatedAt,
     });
     bus.publish(incidentId, { type: "postmortem", postmortem: saved });
+    deps.hooks?.postmortemSaved(incidentId, saved);
     return saved;
 }
 

@@ -33,6 +33,12 @@ export function applyStreamEvent(snapshot: IncidentSnapshot, event: StreamEvent)
             return { ...snapshot, activity: upsertById(snapshot.activity, [event.item]) };
         case "analysis":
             return { ...snapshot, analysis: event.analysis };
+        // Captions are transient and live outside the snapshot; reconciliation
+        // results are shown by the components that subscribe to them.
+        case "caption":
+        case "caption_clear":
+        case "reconciliation":
+            return snapshot;
     }
 }
 

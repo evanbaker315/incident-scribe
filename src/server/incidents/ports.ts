@@ -10,6 +10,7 @@ import type {
     TimelineEntry,
     Utterance,
 } from "../../shared/domain";
+import type { ReconciliationSummary } from "../../shared/api";
 import type { IncidentBus } from "../lib/bus";
 import type { Scheduler } from "../lib/clock";
 import type { LlmProvider } from "../llm/provider";
@@ -79,6 +80,16 @@ export interface WorkflowWriter {
     ): ChatMessage;
     /** Saves a new postmortem revision (revision number assigned by the store). */
     savePostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem;
+    /**
+     * Saves a *generated* revision only if no person has edited the
+     * postmortem since `startedFromRevision`, checked inside the same
+     * transaction as the insert. Returns null when the save was refused.
+     * Optional until the editable-postmortem feature implements it.
+     */
+    savePostmortemUnlessEdited?(
+        postmortem: Omit<Postmortem, "revision">,
+        startedFromRevision: number | null,
+    ): Postmortem | null;
     /** Flags the latest revision stale. Returns it, or null if there is none. */
     markPostmortemStale(incidentId: string): Postmortem | null;
     addActivity(item: Omit<ActivityItem, "id" | "createdAt">): ActivityItem;
@@ -150,6 +161,12 @@ export interface WorkflowHooks {
     chatReceived(incidentId: string, message: ChatMessage): void;
     /** The incident moved to a new capture state. */
     stateChanged(incidentId: string, incident: Incident): void;
+    /** A catch-up was sent to meeting chat and Recall accepted it (or replay simulated it). */
+    catchupSent(incidentId: string, message: ChatMessage): void;
+    /** A postmortem revision was saved, generated or edited. */
+    postmortemSaved(incidentId: string, postmortem: Postmortem): void;
+    /** Post-call transcript reconciliation finished (whether or not anything was recovered). */
+    reconciliationFinished(incidentId: string, summary: ReconciliationSummary): void;
 }
 
 /** Shared dependencies handed to each workflow module. */
@@ -157,4 +174,10 @@ export interface WorkflowDeps {
     store: IncidentStore;
     bus: IncidentBus;
     runtimes: RuntimeRegistry;
+    /**
+     * Lets a workflow module announce its own results (catch-up sent,
+     * postmortem saved, reconciliation finished) to other modules, such as
+     * external outputs.
+     */
+    hooks?: Pick<WorkflowHooks, "catchupSent" | "postmortemSaved" | "reconciliationFinished">;
 }

@@ -327,6 +327,10 @@ export class CatchupService {
             bus.publish(incidentId, { type: "activity", item });
         }
         bus.publish(incidentId, { type: "chat", message });
+        // Only a message Recall accepted (or replay simulated) counts as sent.
+        if (message.status === "accepted" || message.status === "simulated") {
+            this.deps.hooks?.catchupSent(incidentId, message);
+        }
         return message;
     }
 }

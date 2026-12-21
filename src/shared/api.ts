@@ -40,6 +40,11 @@ export const CreateIncidentRequestSchema = z.object({
     service: z.string().trim().max(100).nullish(),
     severity: SeveritySchema.nullish(),
     autoCatchup: z.boolean().default(true),
+    /** Ask Recall not to retain recording media for this call (retention: null). */
+    zeroDataRetention: z.boolean().default(false),
+    /** Opt in to posting updates for this incident. Both default to off. */
+    postToSlack: z.boolean().default(false),
+    postToDiscord: z.boolean().default(false),
 });
 export type CreateIncidentRequest = z.input<typeof CreateIncidentRequestSchema>;
 
@@ -62,6 +67,13 @@ export const CapabilitiesSchema = z.object({
         reason: z.string().nullable(),
         region: z.string().nullable(),
     }),
+    /** Configured external targets. Labels are display names, never the webhook URLs. */
+    outputs: z
+        .object({
+            slack: z.object({ configured: z.boolean(), label: z.string().nullable() }),
+            discord: z.object({ configured: z.boolean(), label: z.string().nullable() }),
+        })
+        .optional(),
     llm: z.object({
         mode: z.enum(["anthropic", "none"]),
         model: z.string().nullable(),
@@ -87,6 +99,151 @@ export const IncidentSnapshotSchema = z.object({
 });
 export type IncidentSnapshot = z.infer<typeof IncidentSnapshotSchema>;
 
+// ---------------------------------------------------------------------------
+// Live captions
+// ---------------------------------------------------------------------------
+
+export const CaptionSchema = z.object({
+    /** Participant plus the utterance's first-word start (or first-partial arrival). */
+    key: z.string(),
+    participantId: z.string(),
+    speaker: z.string(),
+    text: z.string(),
+    startOffsetSec: z.number().nullable(),
+    at: z.string(),
+});
+export type Caption = z.infer<typeof CaptionSchema>;
+
+// ---------------------------------------------------------------------------
+// Postmortem editing
+//
+//   PUT /api/incidents/:id/postmortem   EditPostmortemRequest -> Postmortem (409 if basedOnRevision is stale)
+//   GET /api/incidents/:id/postmortems  -> Postmortem[] (all revisions, oldest first)
+// ---------------------------------------------------------------------------
+
+export const EditPostmortemRequestSchema = z.object({
+    markdown: z.string().min(1).max(200_000),
+    basedOnRevision: z.number().int().positive(),
+});
+export type EditPostmortemRequest = z.infer<typeof EditPostmortemRequestSchema>;
+
+// ---------------------------------------------------------------------------
+// Diagnostics (local developer tool; payloads are redacted unless revealed)
+//
+//   GET /api/diagnostics                         -> GlobalDiagnostics
+//   GET /api/incidents/:id/diagnostics           -> IncidentDiagnostics
+//   GET /api/webhook-events/:webhookId/trace     -> EventTrace
+//   GET /api/webhook-events/:webhookId/payload   -> WebhookPayload (redacted; ?reveal=1 for raw)
+// ---------------------------------------------------------------------------
+
+export const WebhookEventSummarySchema = z.object({
+    webhookId: z.string(),
+    arrival: z.number().int(),
+    route: z.enum(["realtime", "status"]),
+    event: z.string(),
+    botId: z.string().nullable(),
+    incidentId: z.string().nullable(),
+    status: z.enum(["pending", "processed", "unmatched", "failed"]),
+    attempts: z.number().int(),
+    lastError: z.string().nullable(),
+    receivedAt: z.string(),
+    processedAt: z.string().nullable(),
+    payloadExpired: z.boolean(),
+});
+export type WebhookEventSummary = z.infer<typeof WebhookEventSummarySchema>;
+
+export const EventTraceStepSchema = z.object({
+    label: z.string(),
+    /** true done, false failed, null not applicable or not reached. */
+    ok: z.boolean().nullable(),
+    detail: z.string().nullable(),
+});
+
+export const EventTraceSchema = z.object({
+    webhookId: z.string(),
+    event: z.string(),
+    receivedAt: z.string(),
+    steps: z.array(EventTraceStepSchema),
+});
+export type EventTrace = z.infer<typeof EventTraceSchema>;
+
+export const WebhookPayloadSchema = z.object({
+    webhookId: z.string(),
+    redacted: z.boolean(),
+    expired: z.boolean(),
+    body: z.unknown(),
+});
+export type WebhookPayload = z.infer<typeof WebhookPayloadSchema>;
+
+export const ModelCallSummarySchema = z.object({
+    id: z.number().int(),
+    incidentId: z.string().nullable(),
+    purpose: z.enum(["analyze", "narrative", "answer", "check"]),
+    model: z.string(),
+    startedAt: z.string(),
+    durationMs: z.number(),
+    inputTokens: z.number().int().nullable(),
+    outputTokens: z.number().int().nullable(),
+    outcome: z.enum(["ok", "error", "refusal"]),
+    errorClass: z.string().nullable(),
+});
+export type ModelCallSummary = z.infer<typeof ModelCallSummarySchema>;
+
+export const OutputDeliverySummarySchema = z.object({
+    id: z.number().int(),
+    incidentId: z.string(),
+    target: z.enum(["slack", "discord"]),
+    event: z.string(),
+    deliveryKey: z.string(),
+    /** "ambiguous": the request was sent but no response came back, so it may or may not have arrived. */
+    status: z.enum(["pending", "delivered", "failed", "ambiguous"]),
+    attempts: z.number().int(),
+    lastError: z.string().nullable(),
+    createdAt: z.string(),
+});
+export type OutputDeliverySummary = z.infer<typeof OutputDeliverySummarySchema>;
+
+export const ReconciliationSummarySchema = z.object({
+    status: z.enum(["not_run", "running", "done", "skipped", "failed"]),
+    capturedLive: z.number().int(),
+    storedTranscript: z.number().int().nullable(),
+    recovered: z.number().int(),
+    possibleDuplicates: z.number().int(),
+    rebuilt: z.boolean(),
+    reason: z.string().nullable(),
+    finishedAt: z.string().nullable(),
+});
+export type ReconciliationSummary = z.infer<typeof ReconciliationSummarySchema>;
+
+export const IncidentDiagnosticsSchema = z.object({
+    incidentId: z.string(),
+    webhooks: z.array(WebhookEventSummarySchema),
+    recallStatusHistory: z.array(
+        z.object({ code: z.string(), subCode: z.string().nullable(), at: z.string() }),
+    ),
+    modelCalls: z.array(ModelCallSummarySchema),
+    outputs: z.array(OutputDeliverySummarySchema),
+    reconciliation: ReconciliationSummarySchema.nullable(),
+    /** Speech end to webhook received, over finalized utterances. */
+    latency: z.object({
+        samples: z.number().int(),
+        p50Ms: z.number().nullable(),
+        p95Ms: z.number().nullable(),
+    }),
+    /** The Create Bot request this incident sent, with placeholders for secrets and meeting details. */
+    createBotCurl: z.string().nullable(),
+});
+export type IncidentDiagnostics = z.infer<typeof IncidentDiagnosticsSchema>;
+
+export const GlobalDiagnosticsSchema = z.object({
+    webhooks: z.array(WebhookEventSummarySchema),
+    unmatchedCount: z.number().int(),
+    signatureRejections: z.object({ realtime: z.number().int(), status: z.number().int() }),
+    modelCalls: z.array(ModelCallSummarySchema),
+    outputs: z.array(OutputDeliverySummarySchema),
+});
+export type GlobalDiagnostics = z.infer<typeof GlobalDiagnosticsSchema>;
+
 /**
  * Live updates. Each event carries the full new value of what changed, so the
  * dashboard merges by ID and never has to apply a diff. If the stream drops,
@@ -103,6 +260,11 @@ export const StreamEventSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("postmortem"), postmortem: PostmortemSchema }),
     z.object({ type: z.literal("activity"), item: ActivityItemSchema }),
     z.object({ type: z.literal("analysis"), analysis: AnalysisStatusSchema }),
+    /** An in-progress (partial) transcript line. Never stored; replaced by the final utterance. */
+    z.object({ type: z.literal("caption"), caption: CaptionSchema }),
+    z.object({ type: z.literal("caption_clear"), key: z.string() }),
+    /** Post-call transcript reconciliation progress or result. */
+    z.object({ type: z.literal("reconciliation"), reconciliation: ReconciliationSummarySchema }),
 ]);
 export type StreamEvent = z.infer<typeof StreamEventSchema>;
 

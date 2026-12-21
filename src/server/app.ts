@@ -135,7 +135,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
 
     // The incident workflow. Ingest notifies these through the hook hub after
     // it has stored something; each does its work asynchronously.
-    const deps: WorkflowDeps = { store, bus, runtimes };
+    const deps: WorkflowDeps = { store, bus, runtimes, hooks };
     const analyzer = new Analyzer(deps); //            new utterances -> timeline, actions, situation
     const catchup = new CatchupService(deps); //       late joiner -> briefing in meeting chat
     const commands = new CommandService(deps, env.BOT_NAME); // "@scribe ..." in chat -> answer

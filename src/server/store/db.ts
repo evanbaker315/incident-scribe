@@ -24,3 +24,21 @@ export function openDatabase(filename: string): Db {
     db.exec(SCHEMA_SQL);
     return db;
 }
+
+/**
+ * Adds a column to an existing table if it is not there yet. Schema changes
+ * in this app are additive only, so a database created by an earlier version
+ * keeps working: CREATE TABLE IF NOT EXISTS covers new tables, and this
+ * covers new columns. Always give new columns a default or allow NULL.
+ */
+export function addColumnIfMissing(
+    db: Db,
+    table: string,
+    column: string,
+    definition: string,
+): void {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!columns.some((c) => c.name === column)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+}
