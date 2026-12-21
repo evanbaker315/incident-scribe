@@ -84,16 +84,28 @@ export interface WorkflowWriter {
      * Saves a *generated* revision only if no person has edited the
      * postmortem since `startedFromRevision`, checked inside the same
      * transaction as the insert. Returns null when the save was refused.
-     * Optional until the editable-postmortem feature implements it.
      */
-    savePostmortemUnlessEdited?(
+    savePostmortemUnlessEdited(
         postmortem: Omit<Postmortem, "revision">,
         startedFromRevision: number | null,
     ): Postmortem | null;
+    /**
+     * Saves a person's edit as a new revision, only if `basedOnRevision` is
+     * still the latest (checked in the same transaction as the insert).
+     */
+    saveEditedPostmortem(
+        incidentId: string,
+        markdown: string,
+        basedOnRevision: number,
+    ): PostmortemEditResult;
     /** Flags the latest revision stale. Returns it, or null if there is none. */
     markPostmortemStale(incidentId: string): Postmortem | null;
     addActivity(item: Omit<ActivityItem, "id" | "createdAt">): ActivityItem;
 }
+
+/** The saved edit, or null with the revision that is now latest (a stale base). */
+export type PostmortemEditResult =
+    { saved: Postmortem } | { saved: null; latest: Postmortem | null };
 
 export type IncidentStore = IncidentReader & AnalysisWriter & WorkflowWriter;
 

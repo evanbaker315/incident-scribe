@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import express, { type Express, type Request, type RequestHandler } from "express";
+import express, { type Express, type Request, type RequestHandler, type Router } from "express";
 import {
     type Capabilities,
     CreateIncidentRequestSchema,
@@ -46,6 +46,12 @@ export interface ApiDeps {
     manual?: Partial<ManualActions>;
     /** Built dashboard (dist/web). Served when it contains index.html. */
     dashboardDir?: string | null;
+    /**
+     * Routes added by features in their own files. Mounted ahead of the
+     * shared JSON parser, so a route that accepts JSON parses its own body
+     * (and can choose its own size limit).
+     */
+    routers?: Router[];
 }
 
 export function createApiApp(deps: ApiDeps): Express {
@@ -53,6 +59,7 @@ export function createApiApp(deps: ApiDeps): Express {
     const app = express();
     app.disable("x-powered-by");
     app.use(localRequestsOnly);
+    for (const router of deps.routers ?? []) app.use(router);
     app.use("/api", express.json({ limit: "100kb" }));
 
     app.get("/api/health", (_req, res) => {

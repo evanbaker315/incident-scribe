@@ -3,6 +3,7 @@ import express, { type ErrorRequestHandler, type Express } from "express";
 import type { Capabilities } from "../shared/api";
 import { liveMode, publicBaseUrl, type Env } from "./config/env";
 import { createApiApp, type ManualActions } from "./http/api";
+import { createPostmortemRouter } from "./http/postmortems";
 import { Analyzer } from "./incidents/analyzer";
 import { CatchupService } from "./incidents/catchup";
 import { CommandService } from "./incidents/commands";
@@ -217,6 +218,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         },
         capabilities,
         manual,
+        routers: [createPostmortemRouter({ store, bus, hooks })],
         dashboardDir:
             options.dashboardDir === undefined ? DEFAULT_DASHBOARD_DIR : options.dashboardDir,
     });

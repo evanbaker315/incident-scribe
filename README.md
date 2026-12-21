@@ -99,6 +99,14 @@ The webhook listener and the dashboard API are separate listeners on purpose. On
 
 `src/server/incidents/ports.ts` describes the interfaces between these steps.
 
+### Editing the postmortem
+
+Step 9 writes drafts; a person can then edit one. Every save is a new revision, and the history keeps both kinds (`source: "generated"` or `"edited"`).
+
+- **Saving an edit** (`PUT /api/incidents/:id/postmortem`, `src/server/http/postmortems.ts`) names the revision it started from. If a newer revision was saved meanwhile, the API answers 409 and the dashboard offers a reload, so nobody silently overwrites someone else's work.
+- **A model never displaces an edit** (`src/server/incidents/finalize.ts`). Every draft, whether from the finalizer, late transcript or Regenerate, runs in one per-incident queue and records the revision it started from. Automatic drafts skip an edited postmortem and mark it "Newer call data is available" instead. If an edit lands while a draft is being written, the store's transactional check (`savePostmortemUnlessEdited`) discards the draft.
+- **"Regenerate as a new draft"** is the explicit way back: it writes a generated revision on top, and the edit stays in the history.
+
 ## Live mode on Google Meet
 
 ### 1. Recall.ai

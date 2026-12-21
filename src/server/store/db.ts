@@ -22,7 +22,16 @@ export function openDatabase(filename: string): Db {
     // ON DELETE CASCADE to remove its transcript and derived records.
     db.pragma("foreign_keys = ON");
     db.exec(SCHEMA_SQL);
+    migrate(db);
     return db;
+}
+
+/** Columns added after the first release, so older databases gain them on open. */
+function migrate(db: Db): void {
+    // Editable postmortem: who wrote each revision, and which one an edit started from.
+    addColumnIfMissing(db, "postmortems", "source", "TEXT NOT NULL DEFAULT 'generated'");
+    addColumnIfMissing(db, "postmortems", "based_on_revision", "INTEGER");
+    addColumnIfMissing(db, "postmortems", "edited_at", "TEXT");
 }
 
 /**

@@ -137,6 +137,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 -- Reports are revisions; the latest is the highest revision number.
+-- source ('generated' or 'edited'), based_on_revision and edited_at are added
+-- by migrate() in db.ts, so databases from before editing existed gain them too.
 CREATE TABLE IF NOT EXISTS postmortems (
     incident_id        TEXT NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
     revision           INTEGER NOT NULL,

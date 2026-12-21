@@ -142,7 +142,9 @@ describe("generatePostmortem", () => {
         const saved = await generatePostmortem(h.deps, "inc1", {
             complete: true,
             incompleteReason: null,
+            startedFromRevision: null,
         });
+        if (!saved) throw new Error("the draft was not saved");
         expect(saved).toMatchObject({
             revision: 1,
             analysisRevision: 1,
@@ -171,7 +173,9 @@ describe("generatePostmortem", () => {
         const saved = await generatePostmortem(h.deps, "inc1", {
             complete: true,
             incompleteReason: null,
+            startedFromRevision: null,
         });
+        if (!saved) throw new Error("the draft was not saved");
         expect(saved.model).toBe("mock-heuristics");
         expect(saved.markdown).toMatch(/Confirmed on the call: the connection pool limit/i);
         expect(saved.markdown).toContain("Owner: Taylor");
