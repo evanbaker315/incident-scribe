@@ -1,0 +1,126 @@
+/*
+ * Design tokens. Components only use these variables, so the dark theme is a
+ * matter of redefining them here.
+ *
+ * Yellow is reserved for evidence: a transcript line that backs a claim looks
+ * like it was marked with a highlighter. Violet is reserved for simulation, so
+ * a replay is never mistaken for a live call on a shared screen.
+ */
+:root {
+    color-scheme: light;
+
+    --font-body:
+        "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI",
+        sans-serif;
+
+    --bg: #f1f3f6;
+    --surface: #ffffff;
+    --surface-sunk: #e8ecf1;
+    --ink: #17202b;
+    --ink-muted: #586373;
+    --line: #d3d9e1;
+    --line-strong: #17202b;
+
+    --accent: #1f4f9c;
+    --accent-hover: #163c79;
+    --accent-ink: #ffffff;
+
+    --evidence-bg: #fff0a3;
+    --evidence-edge: #d4a000;
+    --evidence-ink: #3d3000;
+
+    --simulation-bg: #4a2d86;
+    --simulation-ink: #ffffff;
+
+    --info-bg: #e5edf8;
+    --info-ink: #1d3b6b;
+    --warn-bg: #fdf1dc;
+    --warn-ink: #6f4300;
+    --error-bg: #fbe6e4;
+    --error-ink: #8c1d16;
+    --ok-ink: #24683f;
+    --danger: #b3261e;
+    --danger-hover: #8f1e18;
+
+    --sev1: #b3261e;
+    --sev2: #b85300;
+    --sev3: #7d6400;
+    --sev4: #586373;
+
+    --state-recording: #d0302a;
+    --state-progress: #2f68d0;
+    --state-done: #2e7d4f;
+    --state-failed: #b3261e;
+
+    --kind-observation: #6b7686;
+    --kind-hypothesis: #0f7a84;
+    --kind-decision: #1f4f9c;
+    --kind-mitigation-attempt: #b85300;
+    --kind-mitigation-result: #2e7d4f;
+
+    --radius: 6px;
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 24px;
+    --space-6: 32px;
+    --space-7: 48px;
+
+    --text-sm: 0.8125rem;
+    --text-base: 1rem;
+    --text-md: 1.0625rem;
+    --text-lg: 1.375rem;
+    --text-xl: 1.875rem;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        color-scheme: dark;
+
+        --bg: #121922;
+        --surface: #1a232f;
+        --surface-sunk: #0e141b;
+        --ink: #e5eaf1;
+        --ink-muted: #9aa6b6;
+        --line: #2d3948;
+        --line-strong: #c9d2de;
+
+        --accent: #8fb3f5;
+        --accent-hover: #b3cbf8;
+        --accent-ink: #0e141b;
+
+        --evidence-bg: #4a3d05;
+        --evidence-edge: #e6b800;
+        --evidence-ink: #fff2bd;
+
+        --simulation-bg: #5b3da0;
+        --simulation-ink: #ffffff;
+
+        --info-bg: #1c2b42;
+        --info-ink: #c7d8f5;
+        --warn-bg: #3a2a0f;
+        --warn-ink: #f5d9a6;
+        --error-bg: #431c1a;
+        --error-ink: #f8c5c0;
+        --ok-ink: #8fd3a8;
+        --danger: #e0574e;
+        --danger-hover: #ec7d75;
+
+        --sev1: #f07167;
+        --sev2: #f09a4a;
+        --sev3: #d9c15a;
+        --sev4: #9aa6b6;
+
+        --state-recording: #f0605a;
+        --state-progress: #7ea6f0;
+        --state-done: #6cc58f;
+        --state-failed: #f07167;
+
+        --kind-observation: #9aa6b6;
+        --kind-hypothesis: #4fc4cc;
+        --kind-decision: #8fb3f5;
+        --kind-mitigation-attempt: #f09a4a;
+        --kind-mitigation-result: #6cc58f;
+    }
+}
