@@ -27,13 +27,27 @@ export interface LlmProvider {
     readonly model: string;
 
     /** Propose changes to the incident record from a batch of new utterances. */
-    analyze(input: AnalyzeInput): Promise<AnalysisProposal>;
+    analyze(input: AnalyzeInput, call?: CallInfo): Promise<AnalysisProposal>;
 
     /** Write the narrative parts of the postmortem. Everything else is rendered from stored data. */
-    writePostmortemNarrative(input: PostmortemInput): Promise<PostmortemNarrative>;
+    writePostmortemNarrative(input: PostmortemInput, call?: CallInfo): Promise<PostmortemNarrative>;
 
     /** Answer a question typed in meeting chat, from the incident record only. */
-    answerQuestion(input: QuestionInput): Promise<string>;
+    answerQuestion(input: QuestionInput, call?: CallInfo): Promise<string>;
+}
+
+/**
+ * Facts about one model call, filled in while it runs, for the diagnostics
+ * page (llm/recording.ts). It never holds prompt or output text. Callers that
+ * do not need it leave it out, and a provider that cannot report usage
+ * ignores it.
+ */
+export interface CallInfo {
+    /** Token usage as reported by the API, when it reports it. */
+    inputTokens?: number;
+    outputTokens?: number;
+    /** Set by the recording wrapper: the ID of the stored model_calls row. */
+    modelCallId?: number;
 }
 
 export interface AnalyzeInput {
@@ -124,11 +138,31 @@ export interface QuestionInput {
     situation: Situation | null;
 }
 
+/**
+ * A short, stable name for what went wrong, shown in diagnostics. Never
+ * contains request or response content.
+ */
+export type LlmErrorCode =
+    | "timeout"
+    | "connection"
+    | "authentication"
+    | "permission"
+    | "not_found"
+    | "rate_limited"
+    | "bad_request"
+    | "api_error"
+    | "refusal"
+    | "max_tokens"
+    | "empty_reply"
+    | "schema"
+    | "unexpected";
+
 /** Thrown for any provider failure: network, refusal, or output that does not match the schema. */
 export class LlmError extends Error {
     constructor(
         message: string,
         readonly retryable: boolean,
+        readonly code: LlmErrorCode = "unexpected",
     ) {
         super(message);
         this.name = "LlmError";

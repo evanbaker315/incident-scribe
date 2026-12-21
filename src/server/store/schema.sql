@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS webhook_events (
     processed_at TEXT
     -- body_expired_at TEXT is added by migrate() in db.ts: set when the body
     -- was replaced by {"expired":true}. The row itself is never deleted.
+    -- state_change: added by a migration in db.ts. For a lifecycle webhook,
+    -- the incident state change it applied ("joining -> waiting_room").
 );
 CREATE INDEX IF NOT EXISTS webhook_events_by_status ON webhook_events (status, arrival);
 CREATE INDEX IF NOT EXISTS webhook_events_by_bot ON webhook_events (bot_id, status);
@@ -165,3 +167,45 @@ CREATE TABLE IF NOT EXISTS activity (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS activity_by_incident ON activity (incident_id, id);
+
+-- ---------------------------------------------------------------------------
+-- Developer diagnostics (src/server/diagnostics). Nothing here holds prompt,
+-- transcript or chat text.
+-- ---------------------------------------------------------------------------
+
+-- One row per model call. incident_id is null for calls that belong to no incident.
+CREATE TABLE IF NOT EXISTS model_calls (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id   TEXT REFERENCES incidents (id) ON DELETE CASCADE,
+    purpose       TEXT NOT NULL,                     -- analyze | narrative | answer | check
+    model         TEXT NOT NULL,
+    started_at    TEXT NOT NULL,
+    duration_ms   REAL NOT NULL,
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    outcome       TEXT NOT NULL,                     -- ok | error | refusal
+    error_class   TEXT                               -- e.g. rate_limited, timeout
+);
+CREATE INDEX IF NOT EXISTS model_calls_by_incident ON model_calls (incident_id, id);
+
+-- Each committed analysis batch: exactly which utterances it covered and the
+-- analysis revision it produced. "rebuild" batches come from re-analyzing the
+-- whole transcript after the call; "live" ones ran during it.
+CREATE TABLE IF NOT EXISTS analysis_batches (
+    incident_id       TEXT NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+    batch             INTEGER NOT NULL,              -- 1, 2, 3... per incident
+    kind              TEXT NOT NULL,                 -- live | rebuild
+    analysis_revision INTEGER NOT NULL,
+    utterance_ids     TEXT NOT NULL,                 -- JSON array, e.g. ["U4","U5"]
+    model_call_id     INTEGER,                       -- model_calls.id of the call that produced it
+    created_at        TEXT NOT NULL,
+    PRIMARY KEY (incident_id, batch)
+);
+
+-- Webhooks refused because the signature did not verify. Only a count: the
+-- request itself is never stored.
+CREATE TABLE IF NOT EXISTS signature_rejections (
+    route       TEXT PRIMARY KEY,                    -- realtime | status
+    count       INTEGER NOT NULL DEFAULT 0,
+    last_at     TEXT
+);

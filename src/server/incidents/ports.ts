@@ -58,6 +58,16 @@ export interface AnalysisCommit {
     actions: ActionItem[];
     /** The new situation, or null to leave it unchanged. */
     situation: Situation | null;
+    /**
+     * For diagnostics: which utterances this batch analyzed and which model
+     * call produced it. Stored with the revision the commit creates, so the
+     * event trace can tell live analysis from a post-call rebuild.
+     */
+    batch?: {
+        kind: "live" | "rebuild";
+        utteranceIds: string[];
+        modelCallId: number | null;
+    };
 }
 
 export interface AnalysisWriter {

@@ -2,6 +2,8 @@ import { fileURLToPath } from "node:url";
 import express, { type ErrorRequestHandler, type Express } from "express";
 import type { Capabilities } from "../shared/api";
 import { liveMode, publicBaseUrl, type Env } from "./config/env";
+import { Diagnostics } from "./diagnostics/diagnostics";
+import { createDiagnosticsRouter } from "./http/diagnosticsRoutes";
 import { createApiApp, type ManualActions } from "./http/api";
 import { Analyzer } from "./incidents/analyzer";
 import { CaptionService } from "./incidents/captions";
@@ -21,6 +23,7 @@ import type { LlmProvider } from "./llm/provider";
 import { RecallClient } from "./recall/client";
 import { createRecallWebhookRouter, RecallWebhookInbox } from "./recall/webhooks";
 import { openDatabase, type Db } from "./store/db";
+import { DiagnosticsStore } from "./store/diagnosticsStore";
 import { SqliteIncidentStore } from "./store/incidentStore";
 import { PayloadExpiry } from "./store/payloadExpiry";
 import { WebhookEventStore } from "./store/webhookEvents";
@@ -60,6 +63,8 @@ export interface IncidentScribeServer {
     db: Db;
     store: SqliteIncidentStore;
     webhookEvents: WebhookEventStore;
+    /** Model calls, analysis batches and signature rejections, for the diagnostics page. */
+    diagnostics: DiagnosticsStore;
     bus: IncidentBus;
     hooks: HookHub;
     runtimes: Runtimes;
@@ -106,6 +111,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         },
         options.now,
     );
+    const diagnostics = new DiagnosticsStore(db);
 
     const client =
         live.enabled && env.RECALL_REGION && env.RECALL_API_KEY
@@ -122,6 +128,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         llm: options.llm,
         postmortemLlm: options.postmortemLlm,
         scheduler: options.scheduler,
+        modelCalls: diagnostics,
     });
 
     const captions = new CaptionService({ store, bus, runtimes }); // partial transcripts -> live captions
@@ -132,6 +139,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         ingest,
         secret: env.RECALL_WEBHOOK_SECRET ?? "",
         now: options.now,
+        rejections: diagnostics,
     });
     const lifecycle = new BotLifecycle({
         store,
@@ -232,6 +240,22 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         },
         capabilities,
         manual,
+        routers: [
+            createDiagnosticsRouter(
+                new Diagnostics({
+                    store: diagnostics,
+                    incidents: store,
+                    redact: {
+                        tunnelHost:
+                            publicUrl && URL.canParse(publicUrl)
+                                ? new URL(publicUrl).hostname
+                                : null,
+                    },
+                    region: env.RECALL_REGION ?? null,
+                    botName: env.BOT_NAME,
+                }),
+            ),
+        ],
         dashboardDir:
             options.dashboardDir === undefined ? DEFAULT_DASHBOARD_DIR : options.dashboardDir,
     });
@@ -240,6 +264,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         db,
         store,
         webhookEvents,
+        diagnostics,
         bus,
         hooks,
         runtimes,

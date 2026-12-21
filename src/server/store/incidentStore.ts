@@ -485,8 +485,34 @@ export class SqliteIncidentStore implements IncidentStore {
                      WHERE id = ?`,
                 )
                 .run(commit.cursorSeq, incidentId);
+
+            if (commit.batch) this.insertAnalysisBatch(incidentId, commit.batch);
         })();
         return this.getAnalysisStatus(incidentId);
+    }
+
+    /** Records a committed batch with the revision it just produced. Runs inside commitAnalysis. */
+    private insertAnalysisBatch(
+        incidentId: string,
+        batch: NonNullable<AnalysisCommit["batch"]>,
+    ): void {
+        this.db
+            .prepare(
+                `INSERT INTO analysis_batches (incident_id, batch, kind, analysis_revision,
+                    utterance_ids, model_call_id, created_at)
+                 SELECT ?, COALESCE(MAX(batch), 0) + 1, ?,
+                    (SELECT analysis_revision FROM incidents WHERE id = ?), ?, ?, ?
+                 FROM analysis_batches WHERE incident_id = ?`,
+            )
+            .run(
+                incidentId,
+                batch.kind,
+                incidentId,
+                JSON.stringify(batch.utteranceIds),
+                batch.modelCallId,
+                this.isoNow(incidentId),
+                incidentId,
+            );
     }
 
     recordAnalysisError(incidentId: string, message: string): AnalysisStatus {

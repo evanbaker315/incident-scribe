@@ -26,10 +26,12 @@ export function openDatabase(filename: string): Db {
     return db;
 }
 
-/** Columns added after the first release, for databases created before them. */
+/** Columns added after the first release, for databases created before them. Each runs once. */
 function migrate(db: Db): void {
     // When a stored webhook body was replaced by {"expired":true} (payloadExpiry.ts).
     addColumnIfMissing(db, "webhook_events", "body_expired_at", "TEXT");
+    // Diagnostics: the incident state change a lifecycle webhook applied.
+    addColumnIfMissing(db, "webhook_events", "state_change", "TEXT");
 }
 
 /**

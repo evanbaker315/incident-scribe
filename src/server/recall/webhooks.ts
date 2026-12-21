@@ -52,6 +52,8 @@ export interface WebhookInboxDeps {
     secret: string;
     /** Wall-clock ms. Injectable so tests can sign requests at a fixed time. */
     now?: () => number;
+    /** Counts signature failures per route for the diagnostics page. */
+    rejections?: { recordSignatureRejection(route: WebhookRoute, at: string): void };
 }
 
 export type ReceiveResult =
@@ -97,6 +99,10 @@ export class RecallWebhookInbox {
                 source: "recall",
                 message: `Rejected a webhook on /webhooks/recall/${route}: ${reason}`,
             });
+            this.deps.rejections?.recordSignatureRejection(
+                route,
+                new Date(this.now()).toISOString(),
+            );
             return { status: 401, error: "invalid signature" };
         }
 
@@ -233,7 +239,10 @@ export class RecallWebhookInbox {
         }
 
         ingest.apply(incident.id, normalizeRecallEvent(body), event.webhookId);
-        events.markProcessed(event.webhookId, incident.id, at);
+        // Kept for the diagnostics trace: which state change this event caused.
+        const after = store.getIncident(incident.id)?.state ?? incident.state;
+        const stateChange = after !== incident.state ? `${incident.state} → ${after}` : null;
+        events.markProcessed(event.webhookId, incident.id, at, stateChange);
     }
 
     private giveUp(event: WebhookEvent, error: string): void {
