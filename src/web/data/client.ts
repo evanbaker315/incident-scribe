@@ -3,9 +3,11 @@ import {
     ApiErrorSchema,
     CapabilitiesSchema,
     IncidentSnapshotSchema,
+    OutputDeliverySummarySchema,
     type Capabilities,
     type CreateIncidentRequest,
     type IncidentSnapshot,
+    type OutputDeliverySummary,
     type StartReplayRequest,
     type UpdateIncidentRequest,
 } from "../../shared/api";
@@ -150,4 +152,31 @@ export function regeneratePostmortem(id: string): Promise<Postmortem> {
 
 export function deleteIncident(id: string): Promise<void> {
     return request("DELETE", incidentPath(id), null);
+}
+
+// Slack and Discord deliveries. Responses carry status only, never webhook URLs.
+
+export function listOutputDeliveries(
+    id: string,
+    signal?: AbortSignal,
+): Promise<OutputDeliverySummary[]> {
+    return request(
+        "GET",
+        `${incidentPath(id)}/outputs`,
+        z.array(OutputDeliverySummarySchema),
+        undefined,
+        signal,
+    );
+}
+
+export function postPostmortemAgain(id: string): Promise<OutputDeliverySummary[]> {
+    return request("POST", `${incidentPath(id)}/outputs/postmortem`, z.array(OutputDeliverySummarySchema));
+}
+
+export function resendDelivery(deliveryId: number): Promise<OutputDeliverySummary> {
+    return request(
+        "POST",
+        `/api/output-deliveries/${encodeURIComponent(String(deliveryId))}/resend`,
+        OutputDeliverySummarySchema,
+    );
 }

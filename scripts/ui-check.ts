@@ -12,7 +12,8 @@
  * the dashboard adds on top of the data: evidence selection, the replaced
  * entries disclosure, chat/activity tabs, Jump to latest, the auto catch-up
  * switch, postmortem regeneration, the postmortem page, theme persistence,
- * the severity control and the phone column switcher. Any console error or
+ * the severity control, the Slack/Discord options and indicator (whether or
+ * not targets are configured; it never posts) and the phone column switcher. Any console error or
  * /api response of 400 or above fails the run. The incident it creates is
  * deleted through the UI at the end (or through the API if a step failed).
  */
@@ -95,6 +96,50 @@ async function main() {
             assert((await checked()) === "", "could not return to Not set");
         });
 
+        const health = (await (await page.request.get(`${BASE_URL}/api/health`)).json()) as {
+            outputs?: {
+                slack: { configured: boolean };
+                discord: { configured: boolean };
+                replaySendsOutputs?: boolean;
+            };
+        };
+
+        await step(
+            "Slack and Discord options start unchecked; unconfigured ones say why",
+            async () => {
+                const notes: string[] = [];
+                for (const target of ["slack", "discord"] as const) {
+                    const box = page.getByTestId(`post-to-${target}`);
+                    assert((await box.count()) === 1, `${target} checkbox missing`);
+                    assert(!(await box.isChecked()), `${target} is checked by default`);
+                    const reason = page.locator(`#output-${target}-reason`);
+                    if (health.outputs?.[target].configured) {
+                        assert(
+                            (await reason.count()) === 0,
+                            `${target} configured but shows a reason`,
+                        );
+                        if (await box.isEnabled()) {
+                            // Toggle only; the form is never submitted.
+                            await box.check();
+                            await box.uncheck();
+                            notes.push(`${target} configured, toggles`);
+                        } else {
+                            notes.push(`${target} configured (form disabled: live capture off)`);
+                        }
+                    } else {
+                        assert(await box.isDisabled(), `${target} unconfigured but enabled`);
+                        assert(
+                            (await reason.textContent())?.includes("Not configured"),
+                            `${target} disabled without a reason`,
+                        );
+                        notes.push(`${target} not configured, disabled with reason`);
+                    }
+                }
+                assertNoWebhookUrl(await page.content());
+                return notes.join("; ");
+            },
+        );
+
         await step("theme toggle cycles and persists across reload", async () => {
             const toggle = page.locator(".theme-toggle");
             const theme = () =>
@@ -144,6 +189,44 @@ async function main() {
                 const entries = await page.locator(".rail-item").count();
                 assert(lines > 0 && entries > 0, "no transcript or timeline rendered");
                 return `${lines} transcript lines, ${entries} timeline entries`;
+            });
+
+            await step("Slack and Discord indicator matches the configuration", async () => {
+                const strip = page.getByTestId("outputs-strip");
+                const banner = page.locator(".sim-banner");
+                const anyConfigured =
+                    health.outputs?.slack.configured || health.outputs?.discord.configured;
+                if (health.outputs?.replaySendsOutputs) {
+                    assert(
+                        (await banner.textContent())?.includes("[Simulated]"),
+                        "banner does not say replay posts, prefixed [Simulated]",
+                    );
+                    await strip.getByText("Posting updates to").waitFor();
+                    await strip
+                        .locator(
+                            ".status-delivery-delivered, .status-delivery-failed, .status-delivery-ambiguous",
+                        )
+                        .first()
+                        .waitFor({ timeout: 30_000 });
+                    assert(
+                        await strip
+                            .getByRole("button", { name: "Post postmortem again" })
+                            .isEnabled(),
+                        "Post postmortem again is not available",
+                    );
+                    assertNoWebhookUrl(await page.content());
+                    return "replay posts (REPLAY_SEND_OUTPUTS=1); statuses shown";
+                }
+                assert(
+                    (await banner.textContent())?.includes("Nothing is sent"),
+                    "banner no longer says nothing is sent",
+                );
+                if (anyConfigured) {
+                    await strip.getByText("This incident does not post updates.").waitFor();
+                    return "targets configured; simulation posts nothing";
+                }
+                assert((await strip.count()) === 0, "indicator shown with no target configured");
+                return "no targets configured; indicator hidden";
             });
 
             await step("evidence select and clear", async () => {
@@ -384,6 +467,14 @@ async function main() {
             : `\n${failed.length} of ${results.length} checks failed.`,
     );
     process.exitCode = failed.length === 0 ? 0 : 1;
+}
+
+/** Webhook URLs are secrets; their path shapes must never reach the page. */
+function assertNoWebhookUrl(html: string) {
+    assert(
+        !/hooks\.slack\.com|\/services\/T|\/api\/webhooks\//.test(html),
+        "a webhook URL appears in the page",
+    );
 }
 
 main().catch((error: unknown) => {

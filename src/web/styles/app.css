@@ -2303,6 +2303,187 @@ fieldset:disabled .segment input {
     animation: enter var(--enter) var(--ease-out) both;
 }
 
+/* ---------- Slack and Discord outputs ---------- */
+
+/* New incident: the two opt-in checkboxes. */
+.output-options {
+    gap: 8px;
+}
+
+.check-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+}
+
+.check {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    cursor: pointer;
+}
+
+.check input {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--primary);
+    cursor: pointer;
+}
+
+.check input:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
+
+.check:has(input:disabled) {
+    color: var(--muted);
+    cursor: not-allowed;
+}
+
+.check:has(input:disabled) input {
+    cursor: not-allowed;
+}
+
+.check-hint {
+    color: var(--muted);
+    font-size: var(--text-xs);
+}
+
+/* Workspace: where this incident posts, and each post's outcome. */
+.strip-outputs {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line-soft);
+}
+
+.strip-outputs > .strip-label {
+    display: inline;
+}
+
+.strip-outputs:has(> .strip-empty) {
+    flex-direction: row;
+    align-items: center;
+}
+
+.outputs-summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px var(--space-4);
+}
+
+.output-targets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px var(--space-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.output-target {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+}
+
+.outputs-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px var(--space-4);
+    margin-left: auto;
+}
+
+.status-delivery-delivered {
+    background: var(--success-bg);
+    color: var(--success-ink);
+}
+
+.status-delivery-failed {
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+.status-delivery-ambiguous {
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+}
+
+/* One grid for all rows (subgrid), so statuses and times line up. */
+.delivery-list {
+    display: grid;
+    grid-template-columns: minmax(0, 14rem) auto minmax(0, 1fr) auto auto;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    list-style: none;
+}
+
+.delivery {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 8px 12px;
+    font-size: var(--text-sm);
+}
+
+.delivery + .delivery {
+    border-top: 1px solid var(--line-soft);
+}
+
+.delivery > .status,
+.delivery > .button {
+    justify-self: start;
+}
+
+.delivery-what {
+    color: var(--ink);
+    font-weight: 500;
+}
+
+.delivery-detail {
+    min-width: 0;
+    color: var(--ink-2);
+    text-wrap: pretty;
+}
+
+.delivery-time {
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+}
+
+.delivery > .form-error {
+    grid-column: 1 / -1;
+}
+
+@media (max-width: 719px) {
+    .delivery-list {
+        grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+
+    .delivery-detail {
+        grid-column: 1 / -1;
+    }
+
+    .outputs-actions {
+        margin-left: 0;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

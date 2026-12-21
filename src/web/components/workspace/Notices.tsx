@@ -1,5 +1,7 @@
 import type { IncidentSnapshot } from "../../../shared/api";
+import { useCapabilities } from "../../data/useCapabilities";
 import type { StreamStatus } from "../../data/useIncident";
+import { configuredTargetsText } from "../../lib/outputs";
 import { pluralize } from "../../lib/format";
 import { Icon } from "../Icon";
 
@@ -16,6 +18,9 @@ export function Notices({
     stream: StreamStatus;
 }) {
     const { incident, analysis } = snapshot;
+    const { capabilities } = useCapabilities();
+    // REPLAY_SEND_OUTPUTS=1: the one case where a simulation sends something.
+    const replayPosts = capabilities?.outputs?.replaySendsOutputs === true;
     const behind = analysis.lastSeq - analysis.cursorSeq;
     // During a call the analyzer deliberately waits for a pause before each
     // batch, so one or two unanalyzed lines are normal. Only say something when
@@ -36,10 +41,18 @@ export function Notices({
             {simulated && (
                 <p className="sim-banner">
                     <span className="sim-pill">SIMULATION</span>
-                    <span>
-                        Not a live Recall connection. Nothing is sent to the meeting or anywhere
-                        else.
-                    </span>
+                    {replayPosts ? (
+                        <span data-testid="sim-banner-outputs">
+                            Not a live Recall connection. Nothing is sent to the meeting, but
+                            updates are posted to {configuredTargetsText(capabilities)}, prefixed
+                            [Simulated] (REPLAY_SEND_OUTPUTS=1).
+                        </span>
+                    ) : (
+                        <span>
+                            Not a live Recall connection. Nothing is sent to the meeting or anywhere
+                            else.
+                        </span>
+                    )}
                 </p>
             )}
 
