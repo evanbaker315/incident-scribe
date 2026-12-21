@@ -448,9 +448,9 @@ h2.small {
     gap: var(--space-4);
     justify-items: start;
     padding: var(--space-5);
-    border-left: 4px solid var(--simulation-bg);
+    border: 1px solid var(--simulation-bg);
     background: var(--surface);
-    border-radius: 0 var(--radius) var(--radius) 0;
+    border-radius: var(--radius);
 }
 
 .replay-callout h2 {
@@ -735,7 +735,6 @@ h2.small {
     width: 100%;
     padding: var(--space-3);
     border: 1px solid var(--line);
-    border-left: 4px solid var(--line);
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--ink);
@@ -755,7 +754,6 @@ h2.small {
 .claim-selected,
 .claim-selected:hover {
     border-color: var(--evidence-edge);
-    border-left-color: var(--evidence-edge);
     background: var(--evidence-bg);
     color: var(--evidence-ink);
 }
@@ -835,14 +833,6 @@ h2.small {
     text-align: right;
 }
 
-.timeline-item .claim {
-    border-left-color: var(--kind-color, var(--line));
-}
-
-.timeline-item .claim-selected {
-    border-left-color: var(--evidence-edge);
-}
-
 .kind {
     font-weight: 700;
     color: var(--kind-color, var(--ink));
@@ -872,7 +862,6 @@ h2.small {
 .timeline-item.is-replaced .claim {
     background: transparent;
     border-style: dashed;
-    border-left-style: solid;
     opacity: 0.7;
 }
 
@@ -922,7 +911,7 @@ h2.small {
     display: grid;
     gap: 2px;
     padding: var(--space-2) var(--space-3);
-    border-left: 4px solid transparent;
+    border: 1px solid transparent;
     border-radius: 4px;
 }
 
@@ -959,7 +948,7 @@ h2.small {
 
 .utterance.is-evidence {
     background: var(--evidence-bg);
-    border-left-color: var(--evidence-edge);
+    border-color: var(--evidence-edge);
     color: var(--evidence-ink);
 }
 
@@ -980,7 +969,7 @@ h2.small {
     gap: var(--space-2);
     margin-bottom: var(--space-2);
     padding: var(--space-2) var(--space-3);
-    border-left: 4px solid var(--evidence-edge);
+    border: 1px solid var(--evidence-edge);
     border-radius: 4px;
     background: var(--evidence-bg);
     color: var(--evidence-ink);
@@ -1129,7 +1118,7 @@ h2.small {
 
 .markdown blockquote {
     padding-left: var(--space-4);
-    border-left: 3px solid var(--line);
+    border-left: 2px solid var(--line);
     color: var(--ink-muted);
 }
 
