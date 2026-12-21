@@ -10,7 +10,16 @@ import type {
     TimelineEntry,
     Utterance,
 } from "../../../shared/domain";
-import type { AnalysisCommit, IncidentStore } from "../ports";
+import type { ReconciliationSummary } from "../../../shared/api";
+import { editedRevision } from "../../store/incidentStore";
+import { SUPERSEDED_BY_REBUILD } from "../chronology";
+import type {
+    AnalysisCommit,
+    AnalysisHead,
+    IncidentStore,
+    PostmortemEditResult,
+    RebuiltRecord,
+} from "../ports";
 
 /**
  * An in-memory IncidentStore for tests. It follows the same contract as the
@@ -30,6 +39,9 @@ export class MemoryIncidentStore implements IncidentStore {
     readonly chat = new Map<string, ChatMessage[]>();
     readonly postmortems = new Map<string, Postmortem[]>();
     readonly activity: ActivityItem[] = [];
+    /** Action items retired by a rebuild (kept as history, hidden from listActions). */
+    readonly retiredActions = new Map<string, ActionItem[]>();
+    readonly reconciliations = new Map<string, ReconciliationSummary>();
     readonly analysis = new Map<
         string,
         { cursorSeq: number; revision: number; error: string | null }
@@ -68,6 +80,9 @@ export class MemoryIncidentStore implements IncidentStore {
         speaker: string,
         text: string,
         startedAt: string = this.now(),
+        extra: Partial<
+            Pick<Utterance, "participantId" | "startOffsetSec" | "endOffsetSec" | "source">
+        > = {},
     ): Utterance {
         const list = this.utterances.get(incidentId) ?? [];
         const seq = list.length + 1;
@@ -81,10 +96,43 @@ export class MemoryIncidentStore implements IncidentStore {
             startedAt,
             startOffsetSec: null,
             endOffsetSec: null,
+            ...extra,
         };
         list.push(utterance);
         this.utterances.set(incidentId, list);
         return utterance;
+    }
+
+    /** Same contract as the SQLite store: null if the source ID was already stored. */
+    private readonly recoveredSources = new Set<string>();
+    addRecoveredUtterance(
+        incidentId: string,
+        input: {
+            sourceId: string;
+            participantId: string | null;
+            speaker: string;
+            text: string;
+            startedAt: string;
+            startOffsetSec: number | null;
+            endOffsetSec: number | null;
+        },
+    ): Utterance | null {
+        if (this.recoveredSources.has(input.sourceId)) return null;
+        this.recoveredSources.add(input.sourceId);
+        return this.addUtterance(incidentId, input.speaker, input.text, input.startedAt, {
+            participantId: input.participantId,
+            startOffsetSec: input.startOffsetSec,
+            endOffsetSec: input.endOffsetSec,
+            source: "recovered",
+        });
+    }
+
+    getReconciliation(incidentId: string): ReconciliationSummary | null {
+        return this.reconciliations.get(incidentId) ?? null;
+    }
+
+    saveReconciliation(incidentId: string, summary: ReconciliationSummary): void {
+        this.reconciliations.set(incidentId, summary);
     }
 
     addParticipant(incidentId: string, name: string): Participant {
@@ -150,6 +198,20 @@ export class MemoryIncidentStore implements IncidentStore {
         return list.length > 0 ? list[list.length - 1] : null;
     }
 
+    recordIdFloor(incidentId: string): { timeline: number; action: number } {
+        const max = (ids: string[]) =>
+            Math.max(0, ...ids.map((id) => Number.parseInt(id.slice(1), 10) || 0));
+        return {
+            timeline: max(this.listTimeline(incidentId).map((e) => e.id)),
+            action: max(
+                [
+                    ...this.listActions(incidentId),
+                    ...(this.retiredActions.get(incidentId) ?? []),
+                ].map((a) => a.id),
+            ),
+        };
+    }
+
     // -- AnalysisWriter ----------------------------------------------------
 
     commitAnalysis(incidentId: string, commit: AnalysisCommit): AnalysisStatus {
@@ -165,6 +227,39 @@ export class MemoryIncidentStore implements IncidentStore {
             error: null,
         });
         return this.getAnalysisStatus(incidentId);
+    }
+
+    replaceAnalysis(
+        incidentId: string,
+        rebuilt: RebuiltRecord,
+        expected: AnalysisHead,
+    ): AnalysisStatus | null {
+        const status = this.getAnalysisStatus(incidentId);
+        if (
+            status.lastSeq !== expected.lastSeq ||
+            this.listUtterances(incidentId).length !== expected.utteranceCount ||
+            status.revision !== expected.revision
+        ) {
+            return null;
+        }
+        const now = this.now();
+        this.timeline.set(
+            incidentId,
+            this.listTimeline(incidentId).map((entry) =>
+                entry.supersededBy === null
+                    ? { ...entry, supersededBy: SUPERSEDED_BY_REBUILD, updatedAt: now }
+                    : entry,
+            ),
+        );
+        this.retiredActions.set(incidentId, [
+            ...(this.retiredActions.get(incidentId) ?? []),
+            ...this.listActions(incidentId),
+        ]);
+        this.actions.set(incidentId, []);
+        if (!rebuilt.situation) this.situations.delete(incidentId);
+        const state = this.analysis.get(incidentId) ?? { cursorSeq: 0, revision: 0, error: null };
+        this.analysis.set(incidentId, { ...state, cursorSeq: 0 });
+        return this.commitAnalysis(incidentId, rebuilt);
     }
 
     recordAnalysisError(incidentId: string, message: string): AnalysisStatus {
@@ -209,10 +304,37 @@ export class MemoryIncidentStore implements IncidentStore {
 
     savePostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem {
         const list = this.postmortems.get(postmortem.incidentId) ?? [];
-        const stored: Postmortem = { ...postmortem, revision: list.length + 1 };
+        const stored: Postmortem = {
+            ...postmortem,
+            source: postmortem.source ?? "generated",
+            basedOnRevision: postmortem.basedOnRevision ?? null,
+            editedAt: postmortem.editedAt ?? null,
+            revision: list.length + 1,
+        };
         list.push(stored);
         this.postmortems.set(postmortem.incidentId, list);
         return stored;
+    }
+
+    savePostmortemUnlessEdited(
+        postmortem: Omit<Postmortem, "revision">,
+        startedFromRevision: number | null,
+    ): Postmortem | null {
+        const list = this.postmortems.get(postmortem.incidentId) ?? [];
+        const editedSince = list.some(
+            (p) => p.source === "edited" && p.revision > (startedFromRevision ?? 0),
+        );
+        return editedSince ? null : this.savePostmortem({ ...postmortem, source: "generated" });
+    }
+
+    saveEditedPostmortem(
+        incidentId: string,
+        markdown: string,
+        basedOnRevision: number,
+    ): PostmortemEditResult {
+        const latest = this.getLatestPostmortem(incidentId);
+        if (!latest || latest.revision !== basedOnRevision) return { saved: null, latest };
+        return { saved: this.savePostmortem(editedRevision(latest, markdown, this.now())) };
     }
 
     markPostmortemStale(incidentId: string): Postmortem | null {

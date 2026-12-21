@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { z } from "zod";
 import type { Scheduler } from "../lib/clock";
+import { normalizeStoredTranscript, type StoredSegment } from "./normalize";
+import { StoredTranscriptSchema, TranscriptArtifactSchema } from "./schemas";
 
 /**
  * A small typed client for the Recall.ai endpoints this app calls.
@@ -10,6 +12,8 @@ import type { Scheduler } from "../lib/clock";
  *   listBotsByIncident  GET  /api/v1/bot/?metadata__incident_id=  find a bot we may have lost track of
  *   sendChatToEveryone  POST /api/v1/bot/{id}/send_chat_message/  post in meeting chat
  *   leaveCall           POST /api/v1/bot/{id}/leave_call/         stop capture
+ *   deleteBotMedia      POST /api/v1/bot/{id}/delete_media/       delete what Recall stored for the bot
+ *   fetchStoredTranscript  GET /api/v1/transcript/{id}/, then its data.download_url
  *
  * Retries follow Recall's error guidance (https://docs.recall.ai/reference/errors
  * and https://docs.recall.ai/reference/idempotency):
@@ -65,6 +69,11 @@ export interface CreateBotInput {
     botName: string;
     /** PUBLIC_URL without a trailing slash. Real-time events are sent to /webhooks/recall/realtime under it. */
     publicUrl: string;
+    /**
+     * Zero data retention: Recall stores no recording media for this call
+     * (retention: null). Otherwise media is kept for 24 hours.
+     */
+    zeroDataRetention?: boolean;
 }
 
 const RecallBotSchema = z
@@ -102,9 +111,13 @@ export class RecallApiError extends Error {
     }
 }
 
-/** The Real-time events this app subscribes to. Partial transcripts are deliberately left out. */
+/**
+ * The Real-time events this app subscribes to. transcript.partial_data is the
+ * in-progress text behind live captions; it is shown but never stored.
+ */
 export const REALTIME_EVENTS = [
     "transcript.data",
+    "transcript.partial_data",
     "participant_events.join",
     "participant_events.leave",
     "participant_events.chat_message",
@@ -144,7 +157,12 @@ export function buildCreateBotRequest(input: CreateBotInput): Record<string, unk
             // No video: the recording keeps only transcript, participant events
             // and meeting metadata.
             video_mixed_mp4: null,
-            retention: { type: "timed", hours: 24 },
+            // null is zero data retention, which is not the same as leaving the
+            // field out (that applies Recall's default: keep forever). ZDR works
+            // with recallai_streaming only in prioritize_low_latency mode with
+            // language_code "en", which is what this app uses.
+            // https://docs.recall.ai/docs/zero-data-retention
+            retention: input.zeroDataRetention ? null : { type: "timed", hours: 24 },
         },
         chat: {
             on_bot_join: { send_to: "everyone", pin: true, message: CAPTURE_NOTICE },
@@ -239,6 +257,87 @@ export class RecallClient {
             // an earlier "bot not in call yet" error on a later stop.
             { idempotencyKey: crypto.randomUUID() },
         );
+    }
+
+    /**
+     * Permanently deletes all recording media Recall stored for the bot
+     * (transcript, participant events, any audio or video). Bot metadata and
+     * the meeting URL are not recording media and follow separate retention.
+     * https://docs.recall.ai/reference/bot_delete_media_create
+     */
+    async deleteBotMedia(botId: string, options: CallOptions): Promise<void> {
+        await this.request(
+            "POST",
+            `/bot/${encodeURIComponent(botId)}/delete_media/`,
+            options,
+            DEFAULT_POLICY,
+            // Deleting twice has the same effect as deleting once, so a resend
+            // after an unknown outcome is safe. A fresh key per request avoids
+            // replaying a cached error from an earlier attempt.
+            { idempotencyKey: crypto.randomUUID() },
+        );
+    }
+
+    /**
+     * Recall's stored copy of the call's transcript, after transcript.done.
+     *
+     * Retrieve Transcript returns a pre-signed data.download_url. That URL
+     * already carries its own authorization and expires, so it is fetched
+     * with a plain GET and no Authorization header: the API key is never
+     * sent anywhere but Recall's API. The URL is never logged or shown.
+     * https://docs.recall.ai/docs/download-schemas
+     */
+    async fetchStoredTranscript(
+        transcriptId: string,
+        options: CallOptions,
+    ): Promise<StoredSegment[]> {
+        const artifact = TranscriptArtifactSchema.parse(
+            await this.request(
+                "GET",
+                `/transcript/${encodeURIComponent(transcriptId)}/`,
+                options,
+                DEFAULT_POLICY,
+            ),
+        );
+        const url = artifact.data.download_url;
+        if (!url) {
+            throw new RecallApiError("Recall's transcript has no download URL yet", null, null);
+        }
+        if (!url.startsWith("https://")) {
+            throw new RecallApiError("Recall's transcript download URL is not HTTPS", null, null);
+        }
+
+        let response: Response;
+        try {
+            response = await this.fetchImpl(url, {
+                method: "GET",
+                headers: { Accept: "application/json" },
+                signal: AbortSignal.timeout(this.timeoutMs),
+            });
+        } catch (error) {
+            const detail = error instanceof Error ? error.name : "unknown error";
+            throw new RecallApiError(
+                `Could not download Recall's transcript (${detail})`,
+                null,
+                null,
+            );
+        }
+        if (!response.ok) {
+            throw new RecallApiError(
+                `Downloading Recall's transcript returned HTTP ${response.status}`,
+                response.status,
+                null,
+            );
+        }
+        const parsed = StoredTranscriptSchema.safeParse(safeJson(await response.text()));
+        if (!parsed.success) {
+            throw new RecallApiError(
+                "Recall's transcript download did not match the expected shape",
+                null,
+                null,
+            );
+        }
+        return normalizeStoredTranscript(parsed.data);
     }
 
     // -----------------------------------------------------------------------

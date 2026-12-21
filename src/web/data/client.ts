@@ -3,11 +3,22 @@ import {
     ApiErrorSchema,
     CapabilitiesSchema,
     IncidentSnapshotSchema,
+    OutputDeliverySummarySchema,
     type Capabilities,
     type CreateIncidentRequest,
+    type EditPostmortemRequest,
     type IncidentSnapshot,
+    type OutputDeliverySummary,
     type StartReplayRequest,
     type UpdateIncidentRequest,
+    EventTraceSchema,
+    GlobalDiagnosticsSchema,
+    IncidentDiagnosticsSchema,
+    WebhookPayloadSchema,
+    type EventTrace,
+    type GlobalDiagnostics,
+    type IncidentDiagnostics,
+    type WebhookPayload,
 } from "../../shared/api";
 import {
     ChatMessageSchema,
@@ -148,6 +159,101 @@ export function regeneratePostmortem(id: string): Promise<Postmortem> {
     return request("POST", `${incidentPath(id)}/postmortem`, PostmortemSchema);
 }
 
+/** Saves a person's edit. Fails with status 409 if `basedOnRevision` is no longer the latest. */
+export function savePostmortemEdit(id: string, body: EditPostmortemRequest): Promise<Postmortem> {
+    return request("PUT", `${incidentPath(id)}/postmortem`, PostmortemSchema, body);
+}
+
+/** Every revision, generated and edited, oldest first. */
+export function listPostmortems(id: string, signal?: AbortSignal): Promise<Postmortem[]> {
+    return request(
+        "GET",
+        `${incidentPath(id)}/postmortems`,
+        z.array(PostmortemSchema),
+        undefined,
+        signal,
+    );
+}
+
 export function deleteIncident(id: string): Promise<void> {
     return request("DELETE", incidentPath(id), null);
+}
+
+// Slack and Discord deliveries. Responses carry status only, never webhook URLs.
+
+export function listOutputDeliveries(
+    id: string,
+    signal?: AbortSignal,
+): Promise<OutputDeliverySummary[]> {
+    return request(
+        "GET",
+        `${incidentPath(id)}/outputs`,
+        z.array(OutputDeliverySummarySchema),
+        undefined,
+        signal,
+    );
+}
+
+export function postPostmortemAgain(id: string): Promise<OutputDeliverySummary[]> {
+    return request("POST", `${incidentPath(id)}/outputs/postmortem`, z.array(OutputDeliverySummarySchema));
+}
+
+export function resendDelivery(deliveryId: number): Promise<OutputDeliverySummary> {
+    return request(
+        "POST",
+        `/api/output-deliveries/${encodeURIComponent(String(deliveryId))}/resend`,
+        OutputDeliverySummarySchema,
+    );
+}
+
+// Diagnostics (local developer tool; payloads come back redacted unless revealed)
+
+export function getGlobalDiagnostics(signal?: AbortSignal): Promise<GlobalDiagnostics> {
+    return request("GET", "/api/diagnostics", GlobalDiagnosticsSchema, undefined, signal);
+}
+
+export function getIncidentDiagnostics(
+    id: string,
+    signal?: AbortSignal,
+): Promise<IncidentDiagnostics> {
+    return request(
+        "GET",
+        `${incidentPath(id)}/diagnostics`,
+        IncidentDiagnosticsSchema,
+        undefined,
+        signal,
+    );
+}
+
+function webhookPath(webhookId: string): string {
+    return `/api/webhook-events/${encodeURIComponent(webhookId)}`;
+}
+
+export function getEventTrace(webhookId: string, signal?: AbortSignal): Promise<EventTrace> {
+    return request("GET", `${webhookPath(webhookId)}/trace`, EventTraceSchema, undefined, signal);
+}
+
+/** Redacted unless `reveal` is true, which returns this one event's raw body. */
+export function getWebhookPayload(
+    webhookId: string,
+    reveal: boolean,
+    signal?: AbortSignal,
+): Promise<WebhookPayload> {
+    const query = reveal ? "?reveal=1" : "";
+    return request(
+        "GET",
+        `${webhookPath(webhookId)}/payload${query}`,
+        WebhookPayloadSchema,
+        undefined,
+        signal,
+    );
+}
+
+/** "Delete Recall media now": Recall deletes the recording media it stored for the bot. */
+export function deleteRecallMedia(id: string): Promise<{ deletedAt: string }> {
+    return request(
+        "POST",
+        `${incidentPath(id)}/recall-media/delete`,
+        z.object({ deletedAt: z.string() }),
+    );
 }

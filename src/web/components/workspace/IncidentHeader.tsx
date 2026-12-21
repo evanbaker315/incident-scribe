@@ -19,8 +19,10 @@ import {
 import { useMutation } from "../../lib/useMutation";
 import { Avatar } from "../Avatar";
 import { ModeBadge, SeverityBadge, stateTone } from "../Badges";
+import { RecallMediaControl, ZdrPill } from "../ZeroDataRetention";
 import { Icon } from "../Icon";
 import { PostmortemFlags } from "../PostmortemFlags";
+import { OutputsStrip } from "./OutputsStrip";
 
 /**
  * Title, capture state and the controls that act on the bot. Mutation results
@@ -37,6 +39,7 @@ export function IncidentHeader({ snapshot }: { snapshot: IncidentSnapshot }) {
                     <p className="incident-meta">
                         <SeverityBadge severity={incident.severity} />
                         <ModeBadge mode={incident.mode} />
+                        <ZdrPill incident={incident} />
                         <span className="meta-service">{incident.service ?? "No service set"}</span>
                         <span className="muted">
                             Opened{" "}
@@ -47,6 +50,13 @@ export function IncidentHeader({ snapshot }: { snapshot: IncidentSnapshot }) {
                     </p>
                 </div>
                 <CaptureState incident={incident} />
+                <Link
+                    to={`/incidents/${encodeURIComponent(incident.id)}/diagnostics`}
+                    className="button button-quiet button-small"
+                >
+                    <Icon name="pulse" />
+                    Diagnostics
+                </Link>
                 {DELETABLE_STATES.includes(incident.state) && (
                     <DeleteIncident incident={incident} />
                 )}
@@ -62,6 +72,8 @@ export function IncidentHeader({ snapshot }: { snapshot: IncidentSnapshot }) {
                 <PostmortemStatus incident={incident} postmortem={snapshot.postmortem} />
                 <CaptureControls incident={incident} />
             </div>
+
+            <OutputsStrip snapshot={snapshot} />
         </header>
     );
 }
@@ -127,6 +139,7 @@ function CaptureControls({ incident }: { incident: Incident }) {
 
     return (
         <div className="capture-controls">
+            <RecallMediaControl incident={incident} />
             {incident.mode === "live" && STOPPABLE_STATES.includes(incident.state) && (
                 <button
                     type="button"
@@ -331,9 +344,11 @@ function PostmortemStatus({
                 <Icon name="refresh" />
                 {regenerate.pending
                     ? "Writing draft…"
-                    : postmortem
-                      ? "Regenerate"
-                      : "Generate draft"}
+                    : postmortem?.source === "edited"
+                      ? "Regenerate as a new draft"
+                      : postmortem
+                        ? "Regenerate"
+                        : "Generate draft"}
             </button>
             {regenerate.error && (
                 <p className="form-error" role="alert">

@@ -27,6 +27,11 @@ import type { WorkflowDeps } from "./ports";
 export interface PostmortemStatus {
     complete: boolean;
     incompleteReason: string | null;
+    /**
+     * The latest revision when this generation started (null if none). The
+     * draft is discarded if a person saves an edit after it.
+     */
+    startedFromRevision: number | null;
 }
 
 const NarrativeSchema = z.object({
@@ -40,7 +45,7 @@ export async function generatePostmortem(
     deps: WorkflowDeps,
     incidentId: string,
     status: PostmortemStatus,
-): Promise<Postmortem> {
+): Promise<Postmortem | null> {
     const { store, bus } = deps;
     const incident = store.getIncident(incidentId);
     if (!incident) {
@@ -115,18 +120,25 @@ export async function generatePostmortem(
         generatedAt,
     });
 
-    const saved = store.savePostmortem({
-        incidentId,
-        markdown,
-        coversThroughSeq: analysis.lastSeq,
-        analysisRevision: analysis.revision,
-        complete: status.complete,
-        incompleteReason: status.complete ? null : status.incompleteReason,
-        stale: false,
-        model,
-        generatedAt,
-    });
+    // A person's edit always wins over a model's draft: if someone saved an
+    // edit while this draft was being written, it is discarded (null).
+    const saved = store.savePostmortemUnlessEdited(
+        {
+            incidentId,
+            markdown,
+            coversThroughSeq: analysis.lastSeq,
+            analysisRevision: analysis.revision,
+            complete: status.complete,
+            incompleteReason: status.complete ? null : status.incompleteReason,
+            stale: false,
+            model,
+            generatedAt,
+        },
+        status.startedFromRevision,
+    );
+    if (!saved) return null;
     bus.publish(incidentId, { type: "postmortem", postmortem: saved });
+    deps.hooks?.postmortemSaved(incidentId, saved);
     return saved;
 }
 

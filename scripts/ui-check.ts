@@ -10,9 +10,13 @@
  *
  * It runs the simulated incident end to end and exercises every interaction
  * the dashboard adds on top of the data: evidence selection, the replaced
- * entries disclosure, chat/activity tabs, Jump to latest, the auto catch-up
- * switch, postmortem regeneration, the postmortem page, theme persistence,
- * the severity control and the phone column switcher. Any console error or
+ * entries disclosure, live captions, the zero-data-retention switch, the
+ * recovered-line pill and reconciliation panel, chat/activity tabs, Jump to
+ * latest, the auto catch-up switch, postmortem regeneration, the postmortem
+ * page, editing and the revision picker, theme persistence, the severity
+ * control, the diagnostics pages, the Slack/Discord options and indicator
+ * (whether or not targets are configured; it never posts) and the phone column
+ * switcher. Any console error or
  * /api response of 400 or above fails the run. The incident it creates is
  * deleted through the UI at the end (or through the API if a step failed).
  */
@@ -95,6 +99,60 @@ async function main() {
             assert((await checked()) === "", "could not return to Not set");
         });
 
+        const health = (await (await page.request.get(`${BASE_URL}/api/health`)).json()) as {
+            outputs?: {
+                slack: { configured: boolean };
+                discord: { configured: boolean };
+                replaySendsOutputs?: boolean;
+            };
+        };
+
+        await step(
+            "Slack and Discord options start unchecked; unconfigured ones say why",
+            async () => {
+                const notes: string[] = [];
+                for (const target of ["slack", "discord"] as const) {
+                    const box = page.getByTestId(`post-to-${target}`);
+                    assert((await box.count()) === 1, `${target} checkbox missing`);
+                    assert(!(await box.isChecked()), `${target} is checked by default`);
+                    const reason = page.locator(`#output-${target}-reason`);
+                    if (health.outputs?.[target].configured) {
+                        assert(
+                            (await reason.count()) === 0,
+                            `${target} configured but shows a reason`,
+                        );
+                        if (await box.isEnabled()) {
+                            // Toggle only; the form is never submitted.
+                            await box.check();
+                            await box.uncheck();
+                            notes.push(`${target} configured, toggles`);
+                        } else {
+                            notes.push(`${target} configured (form disabled: live capture off)`);
+                        }
+                    } else {
+                        assert(await box.isDisabled(), `${target} unconfigured but enabled`);
+                        assert(
+                            (await reason.textContent())?.includes("Not configured"),
+                            `${target} disabled without a reason`,
+                        );
+                        notes.push(`${target} not configured, disabled with reason`);
+                    }
+                }
+                assertNoWebhookUrl(await page.content());
+                return notes.join("; ");
+            },
+        );
+        await step("zero data retention switch: present, off by default (no submit)", async () => {
+            const zdr = page.getByTestId("zdr-checkbox");
+            assert((await zdr.count()) === 1, "ZDR switch missing");
+            assert(!(await zdr.isChecked()), "ZDR is on by default");
+            const help = await page.locator("#zdr-help").textContent();
+            assert(
+                help?.includes("Recall won't retain recording media for this call."),
+                "ZDR helper text missing",
+            );
+        });
+
         await step("theme toggle cycles and persists across reload", async () => {
             const toggle = page.locator(".theme-toggle");
             const theme = () =>
@@ -134,6 +192,17 @@ async function main() {
         });
 
         if (started && incidentId) {
+            await step("live captions appear while someone speaks", async () => {
+                const caption = page.getByTestId("caption").first();
+                await caption.waitFor({ timeout: 60_000 });
+                const text = caption.locator(".caption-text");
+                const words = (await text.textContent())?.trim() ?? "";
+                assert(words.length > 0, "caption has no text");
+                const style = await text.evaluate((el) => getComputedStyle(el).fontStyle);
+                assert(style === "italic", `caption text is ${style}, expected italic`);
+                return `"${words}"`;
+            });
+
             await step("simulation runs to completion", async () => {
                 await page
                     .getByTestId("capture-chip")
@@ -144,6 +213,50 @@ async function main() {
                 const entries = await page.locator(".rail-item").count();
                 assert(lines > 0 && entries > 0, "no transcript or timeline rendered");
                 return `${lines} transcript lines, ${entries} timeline entries`;
+            });
+
+            await step("captions are gone once capture ends", async () => {
+                const count = await page.getByTestId("caption").count();
+                assert(count === 0, `${count} caption(s) still shown after the call ended`);
+                assert(!(await page.locator(".captions").isVisible()), "caption box still shown");
+            });
+
+            await step("Slack and Discord indicator matches the configuration", async () => {
+                const strip = page.getByTestId("outputs-strip");
+                const banner = page.locator(".sim-banner");
+                const anyConfigured =
+                    health.outputs?.slack.configured || health.outputs?.discord.configured;
+                if (health.outputs?.replaySendsOutputs) {
+                    assert(
+                        (await banner.textContent())?.includes("[Simulated]"),
+                        "banner does not say replay posts, prefixed [Simulated]",
+                    );
+                    await strip.getByText("Posting updates to").waitFor();
+                    await strip
+                        .locator(
+                            ".status-delivery-delivered, .status-delivery-failed, .status-delivery-ambiguous",
+                        )
+                        .first()
+                        .waitFor({ timeout: 30_000 });
+                    assert(
+                        await strip
+                            .getByRole("button", { name: "Post postmortem again" })
+                            .isEnabled(),
+                        "Post postmortem again is not available",
+                    );
+                    assertNoWebhookUrl(await page.content());
+                    return "replay posts (REPLAY_SEND_OUTPUTS=1); statuses shown";
+                }
+                assert(
+                    (await banner.textContent())?.includes("Nothing is sent"),
+                    "banner no longer says nothing is sent",
+                );
+                if (anyConfigured) {
+                    await strip.getByText("This incident does not post updates.").waitFor();
+                    return "targets configured; simulation posts nothing";
+                }
+                assert((await strip.count()) === 0, "indicator shown with no target configured");
+                return "no targets configured; indicator hidden";
             });
 
             await step("evidence select and clear", async () => {
@@ -208,6 +321,70 @@ async function main() {
                 );
                 if (target !== page) await target.close();
                 return note;
+            });
+
+            await step("recovered line and reconciliation panel (snapshot fixture)", async () => {
+                // A replay is never reconciled, so a second page marks one line as
+                // recovered (re-numbered last, as the server would) and adds a
+                // reconciliation summary to the snapshot it receives.
+                const fixture = await browser!.newPage({ viewport: { width: 1280, height: 720 } });
+                watch(fixture, "reconciliation fixture");
+                let recoveredId = "";
+                await fixture.route(/\/api\/incidents\/[^/]+$/, async (route) => {
+                    const response = await route.fetch();
+                    const snapshot = (await response.json()) as {
+                        incident: { mode: string };
+                        utterances: { id: string; seq: number; source?: string }[];
+                        reconciliation?: unknown;
+                    };
+                    const lines = snapshot.utterances;
+                    const pick = lines[2];
+                    const seq = Math.max(...lines.map((u) => u.seq)) + 1;
+                    recoveredId = `U${seq}`;
+                    snapshot.utterances = [
+                        ...lines.filter((u) => u !== pick),
+                        { ...pick, id: recoveredId, seq, source: "recovered" },
+                    ];
+                    snapshot.incident.mode = "live";
+                    snapshot.reconciliation = {
+                        status: "done",
+                        capturedLive: lines.length - 1,
+                        storedTranscript: lines.length,
+                        storedWords: lines.length * 12,
+                        recovered: 1,
+                        possibleDuplicates: 0,
+                        rebuilt: true,
+                        reason: null,
+                        finishedAt: new Date().toISOString(),
+                    };
+                    await route.fulfill({ response, json: snapshot });
+                });
+                await fixture.goto(`${BASE_URL}/incidents/${encodeURIComponent(incidentId!)}`);
+                const panel = fixture.getByTestId("reconciliation-panel");
+                await panel.waitFor();
+                const text = (await panel.textContent()) ?? "";
+                for (const expected of [
+                    "Captured live",
+                    "Stored transcript",
+                    "Recovered",
+                    "1 utterance",
+                    "Incident timeline rebuilt",
+                ]) {
+                    assert(text.includes(expected), `panel does not show "${expected}"`);
+                }
+                const ids = await fixture
+                    .locator(".utterance .utterance-id")
+                    .evaluateAll((els) => els.map((el) => el.textContent));
+                assert(
+                    ids.indexOf(recoveredId) === 2,
+                    `recovered line not shown where it was said (position ${ids.indexOf(recoveredId)})`,
+                );
+                const pill = fixture.locator(".utterance.is-recovered .pill-recovered");
+                assert(
+                    (await pill.textContent()) === "Recovered after the call",
+                    "recovered line has no pill",
+                );
+                await fixture.close();
             });
 
             await step("chat and activity tabs", async () => {
@@ -311,6 +488,116 @@ async function main() {
                 await page.locator(".status-strip").waitFor();
             });
 
+            await step(
+                "edit the postmortem, browse revisions, regenerate as a new draft",
+                async () => {
+                    await page.locator(".postmortem-link").click();
+                    await page.waitForURL(/\/postmortem$/);
+                    await page.locator(".doc-sheet .markdown h1").waitFor();
+                    const meta = page.locator(".doc-toolbar .postmortem-meta");
+                    const base = Number(
+                        /Revision (\d+)/.exec((await meta.textContent()) ?? "")?.[1],
+                    );
+                    assert(base > 0, "no revision number in the toolbar");
+
+                    // Edit: Markdown on one side, the live preview on the other.
+                    await page.getByRole("button", { name: "Edit", exact: true }).click();
+                    const input = page.getByLabel("Markdown");
+                    const original = await input.inputValue();
+                    await input.fill(
+                        `${original}\n## Reviewer note\n\nChecked by the incident commander.\n`,
+                    );
+                    await page
+                        .locator(".editor-preview h2", { hasText: "Reviewer note" })
+                        .waitFor({ timeout: 5_000 });
+                    const saved = page.waitForResponse(
+                        (r) => r.request().method() === "PUT" && r.url().endsWith("/postmortem"),
+                    );
+                    await page.getByRole("button", { name: "Save edit" }).click();
+                    assert((await saved).ok(), "saving the edit failed");
+                    await meta.filter({ hasText: `Revision ${base + 1}, edited` }).waitFor();
+                    await page.locator(".doc-toolbar .status-edited").waitFor();
+                    assert(
+                        await page
+                            .locator(".doc-sheet h2", { hasText: "Reviewer note" })
+                            .isVisible(),
+                        "the saved edit is not shown",
+                    );
+
+                    // An older revision is read-only.
+                    const picker = page.getByTestId("revision-picker");
+                    await picker.selectOption(String(1));
+                    await page.getByText(`Viewing revision 1 of ${base + 1}`).waitFor();
+                    assert(
+                        !(await page
+                            .getByRole("button", { name: "Edit", exact: true })
+                            .isVisible()),
+                        "an older revision offers Edit",
+                    );
+                    assert(
+                        (await page
+                            .locator(".doc-sheet h2", { hasText: "Reviewer note" })
+                            .count()) === 0,
+                        "revision 1 shows the edit",
+                    );
+                    await page.getByRole("button", { name: "Show the latest revision" }).click();
+
+                    // The explicit way back to a generated draft; the edit stays in history.
+                    const posted = page.waitForResponse(
+                        (r) => r.request().method() === "POST" && r.url().endsWith("/postmortem"),
+                    );
+                    await page.getByRole("button", { name: "Regenerate as a new draft" }).click();
+                    assert((await posted).ok(), "regenerate as a new draft failed");
+                    await meta
+                        .filter({ hasText: `Revision ${base + 2}, generated` })
+                        .waitFor({ timeout: 30_000 });
+                    const options = await picker.locator("option").allTextContents();
+                    assert(
+                        options.length === base + 2,
+                        `${options.length} revisions in the picker`,
+                    );
+                    assert(
+                        options.some((o) => o.startsWith(`Revision ${base + 1} · Edited`)),
+                        "the edited revision is missing from the history",
+                    );
+
+                    await page.locator(".back-link").click();
+                    await page.waitForURL(/\/incidents\/[^/]+$/);
+                    await page.locator(".status-strip").waitFor();
+                    return `revision ${base} -> ${base + 1} edited -> ${base + 2} generated`;
+                },
+            );
+
+            await step("diagnostics tab and global page", async () => {
+                await page
+                    .locator(".status-strip")
+                    .getByRole("link", { name: "Diagnostics" })
+                    .click();
+                await page.waitForURL(/\/diagnostics$/);
+                // Replay feeds ingest directly, so there are no webhooks to trace.
+                const empty = page.getByTestId("trace-empty");
+                await empty.waitFor();
+                assert(
+                    (await empty.textContent())?.includes("simulated incident"),
+                    "trace empty state does not explain replay",
+                );
+                const rows = await page.getByTestId("model-calls").locator("tbody tr").count();
+                assert(rows > 0, "no model calls rendered");
+                const latency = (await page.getByTestId("model-call-latency").textContent()) ?? "";
+                assert(/p50 .* p95 /.test(latency), `no p50/p95 (${latency})`);
+                assert(
+                    (await page.getByTestId("create-bot-curl").count()) === 0,
+                    "replay should have no Create Bot command",
+                );
+                await page.locator(".nav").getByRole("link", { name: "Diagnostics" }).click();
+                await page.waitForURL(`${BASE_URL}/diagnostics`);
+                await page.getByRole("heading", { name: "Diagnostics", level: 1 }).waitFor();
+                await page.getByRole("heading", { name: "Model calls" }).waitFor();
+                await page.goto(`${BASE_URL}/incidents/${encodeURIComponent(incidentId!)}`);
+                await page.locator(".status-strip").waitFor();
+                return `${rows} model call(s)`;
+            });
+
             await step("phone column switcher at 390x844", async () => {
                 const phone = await browser!.newPage({ viewport: { width: 390, height: 844 } });
                 watch(phone, "phone");
@@ -384,6 +671,14 @@ async function main() {
             : `\n${failed.length} of ${results.length} checks failed.`,
     );
     process.exitCode = failed.length === 0 ? 0 : 1;
+}
+
+/** Webhook URLs are secrets; their path shapes must never reach the page. */
+function assertNoWebhookUrl(html: string) {
+    assert(
+        !/hooks\.slack\.com|\/services\/T|\/api\/webhooks\//.test(html),
+        "a webhook URL appears in the page",
+    );
 }
 
 main().catch((error: unknown) => {

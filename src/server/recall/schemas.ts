@@ -120,3 +120,30 @@ export const ArtifactStatusEventSchema = z.object({
     }),
 });
 export type ArtifactStatusEvent = z.infer<typeof ArtifactStatusEventSchema>;
+
+// ---------------------------------------------------------------------------
+// Stored transcript (fetched after the call for reconciliation)
+// ---------------------------------------------------------------------------
+
+/**
+ * Retrieve Transcript: GET /api/v1/transcript/{id}/. Only the download URL is
+ * used. https://docs.recall.ai/reference/transcript_retrieve
+ */
+export const TranscriptArtifactSchema = z.object({
+    id: z.string(),
+    data: z.object({ download_url: z.string().nullish() }).passthrough(),
+});
+
+/**
+ * The JSON behind data.download_url: one entry per segment, each with its
+ * participant and words. absolute timestamps can be null (they are for async
+ * transcripts); relative is seconds since recording started.
+ * https://docs.recall.ai/docs/download-schemas#json-transcript-download-url
+ */
+export const StoredTranscriptSchema = z.array(
+    z.object({
+        participant: RecallParticipantSchema,
+        words: z.array(WordSchema),
+    }),
+);
+export type StoredTranscript = z.infer<typeof StoredTranscriptSchema>;

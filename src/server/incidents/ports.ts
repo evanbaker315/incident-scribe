@@ -10,6 +10,7 @@ import type {
     TimelineEntry,
     Utterance,
 } from "../../shared/domain";
+import type { ReconciliationSummary } from "../../shared/api";
 import type { IncidentBus } from "../lib/bus";
 import type { Scheduler } from "../lib/clock";
 import type { LlmProvider } from "../llm/provider";
@@ -25,6 +26,7 @@ import type { LlmProvider } from "../llm/provider";
  *   4. http/sse.ts          push every change to the dashboard
  *   5. incidents/catchup.ts brief people who join late, in meeting chat
  *   6. incidents/finalize.ts   when the call ends, write the postmortem
+ *   7. incidents/reconcile.ts  after transcript.done, fill in lines lost live
  *
  * Each module depends on these interfaces, not on each other, so each can be
  * tested on its own with an in-memory store and a VirtualScheduler.
@@ -45,6 +47,12 @@ export interface IncidentReader {
     listChat(incidentId: string): ChatMessage[];
     getAnalysisStatus(incidentId: string): AnalysisStatus;
     getLatestPostmortem(incidentId: string): Postmortem | null;
+    /**
+     * The highest timeline ("T") and action ("A") numbers ever assigned,
+     * including rows retired by a rebuild, so a new ID never reuses one.
+     * Optional: without it, IDs continue from the rows listed.
+     */
+    recordIdFloor?(incidentId: string): { timeline: number; action: number };
 }
 
 /** One analysis batch, applied atomically. */
@@ -57,6 +65,16 @@ export interface AnalysisCommit {
     actions: ActionItem[];
     /** The new situation, or null to leave it unchanged. */
     situation: Situation | null;
+    /**
+     * For diagnostics: which utterances this batch analyzed and which model
+     * call produced it. Stored with the revision the commit creates, so the
+     * event trace can tell live analysis from a post-call rebuild.
+     */
+    batch?: {
+        kind: "live" | "rebuild";
+        utteranceIds: string[];
+        modelCallId: number | null;
+    };
 }
 
 export interface AnalysisWriter {
@@ -68,6 +86,40 @@ export interface AnalysisWriter {
     commitAnalysis(incidentId: string, commit: AnalysisCommit): AnalysisStatus;
     /** Records an analysis failure without moving the cursor. */
     recordAnalysisError(incidentId: string, message: string): AnalysisStatus;
+    /**
+     * Swaps in a record rebuilt from the whole transcript (after transcript
+     * recovery), in one transaction, only if the transcript head and the
+     * analysis revision still equal `expected`. Current timeline entries and
+     * actions are kept as history, superseded by the rebuild; the new rows
+     * replace them. Returns null, changing nothing, if anything moved.
+     * Optional: stores without it cannot rebuild.
+     */
+    replaceAnalysis?(
+        incidentId: string,
+        rebuilt: RebuiltRecord,
+        expected: AnalysisHead,
+    ): AnalysisStatus | null;
+}
+
+/** A complete analysis result, produced by a chronological rebuild. */
+export interface RebuiltRecord {
+    cursorSeq: number;
+    /**
+     * Each rebuild batch's utterance IDs and model call, in order. The store
+     * records them as analysis batches of kind "rebuild" in the same
+     * transaction as the swap, for the diagnostics trace.
+     */
+    batches?: { utteranceIds: string[]; modelCallId: number | null }[];
+    timeline: TimelineEntry[];
+    actions: ActionItem[];
+    situation: Situation | null;
+}
+
+/** What a rebuild started from; the swap only happens if it is unchanged. */
+export interface AnalysisHead {
+    lastSeq: number;
+    utteranceCount: number;
+    revision: number;
 }
 
 export interface WorkflowWriter {
@@ -79,10 +131,32 @@ export interface WorkflowWriter {
     ): ChatMessage;
     /** Saves a new postmortem revision (revision number assigned by the store). */
     savePostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem;
+    /**
+     * Saves a *generated* revision only if no person has edited the
+     * postmortem since `startedFromRevision`, checked inside the same
+     * transaction as the insert. Returns null when the save was refused.
+     */
+    savePostmortemUnlessEdited(
+        postmortem: Omit<Postmortem, "revision">,
+        startedFromRevision: number | null,
+    ): Postmortem | null;
+    /**
+     * Saves a person's edit as a new revision, only if `basedOnRevision` is
+     * still the latest (checked in the same transaction as the insert).
+     */
+    saveEditedPostmortem(
+        incidentId: string,
+        markdown: string,
+        basedOnRevision: number,
+    ): PostmortemEditResult;
     /** Flags the latest revision stale. Returns it, or null if there is none. */
     markPostmortemStale(incidentId: string): Postmortem | null;
     addActivity(item: Omit<ActivityItem, "id" | "createdAt">): ActivityItem;
 }
+
+/** The saved edit, or null with the revision that is now latest (a stale base). */
+export type PostmortemEditResult =
+    { saved: Postmortem } | { saved: null; latest: Postmortem | null };
 
 export type IncidentStore = IncidentReader & AnalysisWriter & WorkflowWriter;
 
@@ -150,6 +224,21 @@ export interface WorkflowHooks {
     chatReceived(incidentId: string, message: ChatMessage): void;
     /** The incident moved to a new capture state. */
     stateChanged(incidentId: string, incident: Incident): void;
+    /** A catch-up was sent to meeting chat and Recall accepted it (or replay simulated it). */
+    catchupSent(incidentId: string, message: ChatMessage): void;
+    /** A postmortem revision was saved, generated or edited. */
+    postmortemSaved(incidentId: string, postmortem: Postmortem): void;
+    /** Post-call transcript reconciliation finished (whether or not anything was recovered). */
+    reconciliationFinished(incidentId: string, summary: ReconciliationSummary): void;
+    /** Recall finished its stored transcript of the call (transcript.done). */
+    transcriptDone(incidentId: string, ref: TranscriptRef): void;
+}
+
+/** The Recall IDs carried by transcript.done. */
+export interface TranscriptRef {
+    botId: string | null;
+    transcriptId: string | null;
+    recordingId: string | null;
 }
 
 /** Shared dependencies handed to each workflow module. */
@@ -157,4 +246,10 @@ export interface WorkflowDeps {
     store: IncidentStore;
     bus: IncidentBus;
     runtimes: RuntimeRegistry;
+    /**
+     * Lets a workflow module announce its own results (catch-up sent,
+     * postmortem saved, reconciliation finished) to other modules, such as
+     * external outputs.
+     */
+    hooks?: Pick<WorkflowHooks, "catchupSent" | "postmortemSaved" | "reconciliationFinished">;
 }

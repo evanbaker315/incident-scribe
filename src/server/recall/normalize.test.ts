@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { incidentIdFromMetadata, normalizeRecallEvent } from "./normalize";
+import {
+    incidentIdFromMetadata,
+    normalizeRecallEvent,
+    normalizeStoredTranscript,
+} from "./normalize";
+import { StoredTranscriptSchema } from "./schemas";
 
 // Synthetic payloads shaped like real Google Meet webhooks (API v1.11).
 const bot = { id: "bot-1", metadata: { incident_id: "inc-1" } };
@@ -159,7 +164,52 @@ describe("normalizeRecallEvent", () => {
             kind: "artifact_status",
             artifact: "transcript",
             code: "done",
+            // Kept for Retrieve Transcript after the call.
+            botId: "bot-1",
+            transcriptId: "tr-1",
+            recordingId: "rec-1",
         });
+    });
+
+    it("translates Recall's stored transcript JSON into segments", () => {
+        const stored = StoredTranscriptSchema.parse([
+            {
+                participant: signedIn,
+                language_code: "en",
+                words: [
+                    {
+                        text: "rollback",
+                        start_timestamp: { relative: 30.1, absolute: null },
+                        end_timestamp: { relative: 30.5, absolute: null },
+                    },
+                    {
+                        text: "completed",
+                        start_timestamp: { relative: 30.6, absolute: null },
+                        end_timestamp: { relative: 31.2, absolute: null },
+                    },
+                ],
+            },
+            { participant: signedIn, language_code: "en", words: [] },
+        ]);
+        expect(normalizeStoredTranscript(stored)).toEqual([
+            {
+                participant: {
+                    id: "100",
+                    stableId: "static-abc",
+                    name: "Jordan Lee",
+                    isHost: true,
+                },
+                words: [
+                    { text: "rollback", startedAt: null, startOffsetSec: 30.1, endOffsetSec: 30.5 },
+                    {
+                        text: "completed",
+                        startedAt: null,
+                        startOffsetSec: 30.6,
+                        endOffsetSec: 31.2,
+                    },
+                ],
+            },
+        ]);
     });
 
     it("never throws on malformed input", () => {

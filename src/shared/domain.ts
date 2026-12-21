@@ -74,6 +74,14 @@ export const IncidentSchema = z.object({
     /** Whether late joiners are briefed automatically. */
     autoCatchup: z.boolean(),
     analysisMode: AnalysisModeSchema,
+    /**
+     * Recall-side retention for this call. "none" is zero data retention:
+     * Recall stores no recording media. Missing means "timed_24h" (incidents
+     * created before this field existed).
+     */
+    retention: z.enum(["timed_24h", "none"]).optional(),
+    /** Per-incident opt-in for external updates. Missing means both off. */
+    outputs: z.object({ slack: z.boolean(), discord: z.boolean() }).optional(),
     createdAt: z.string(),
     recordingStartedAt: z.string().nullable(),
     endedAt: z.string().nullable(),
@@ -94,12 +102,22 @@ export const UtteranceSchema = z.object({
     startedAt: z.string(),
     startOffsetSec: z.number().nullable(),
     endOffsetSec: z.number().nullable(),
+    /**
+     * "live" arrived as a real-time webhook. "recovered" was filled in after
+     * the call from Recall's stored transcript. Missing means "live".
+     */
+    source: z.enum(["live", "recovered"]).optional(),
 });
 export type Utterance = z.infer<typeof UtteranceSchema>;
 
 export const ParticipantSchema = z.object({
     /** The meeting platform's participant ID. It changes if someone rejoins. */
     id: z.string(),
+    /**
+     * Google Meet's static participant ID for a signed-in user, which stays
+     * the same across rejoins. null for guests; missing in older records.
+     */
+    stableId: z.string().nullable().optional(),
     incidentId: z.string(),
     name: z.string(),
     isHost: z.boolean(),
@@ -232,6 +250,11 @@ export const PostmortemSchema = z.object({
     stale: z.boolean(),
     model: z.string(),
     generatedAt: z.string(),
+    /** "generated" by the model, or "edited" by a person. Missing means "generated". */
+    source: z.enum(["generated", "edited"]).optional(),
+    /** For an edited revision, the revision the person started from. */
+    basedOnRevision: z.number().int().nullable().optional(),
+    editedAt: z.string().nullable().optional(),
 });
 export type Postmortem = z.infer<typeof PostmortemSchema>;
 

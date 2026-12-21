@@ -1,5 +1,9 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
-import type { TimelineEntry } from "../../shared/domain";
+import type { Postmortem, TimelineEntry } from "../../shared/domain";
 import { openDatabase } from "./db";
 import { SqliteIncidentStore } from "./incidentStore";
 
@@ -33,6 +37,20 @@ function entry(id: string, summary: string): TimelineEntry {
         supersededBy: null,
         createdAt: new Date(NOW).toISOString(),
         updatedAt: new Date(NOW).toISOString(),
+    };
+}
+
+function draft(incidentId: string): Omit<Postmortem, "revision"> {
+    return {
+        incidentId,
+        markdown: "# Draft",
+        coversThroughSeq: 4,
+        analysisRevision: 1,
+        complete: true,
+        incompleteReason: null,
+        stale: false,
+        model: "mock",
+        generatedAt: new Date(NOW).toISOString(),
     };
 }
 
@@ -83,6 +101,75 @@ describe("SqliteIncidentStore", () => {
 
         const latest = store.getLatestPostmortem(incident.id);
         expect(latest).toMatchObject({ revision: 2, markdown: "# Second", stale: false });
+    });
+
+    it("saves an edit only on top of the latest revision, keeping its coverage", () => {
+        const { store, incident } = setup();
+        store.savePostmortem(draft(incident.id));
+        store.markPostmortemStale(incident.id);
+
+        const edited = store.saveEditedPostmortem(incident.id, "# Edited", 1);
+        expect(edited.saved).toEqual({
+            ...draft(incident.id),
+            revision: 2,
+            markdown: "# Edited",
+            stale: true, // still built from the same call data
+            source: "edited",
+            basedOnRevision: 1,
+            editedAt: new Date(NOW).toISOString(),
+        });
+
+        // Someone else's edit started from revision 1 too: refused, with the latest.
+        const late = store.saveEditedPostmortem(incident.id, "# Other edit", 1);
+        expect(late).toMatchObject({ saved: null, latest: { revision: 2 } });
+        expect(store.listPostmortems(incident.id).map((p) => [p.revision, p.source])).toEqual([
+            [1, "generated"],
+            [2, "edited"],
+        ]);
+    });
+
+    it("refuses a generated revision when an edit was saved after it started", () => {
+        const { store, incident } = setup();
+        store.savePostmortem(draft(incident.id));
+        store.saveEditedPostmortem(incident.id, "# Edited", 1);
+
+        // Started from revision 1, before the edit: discarded.
+        expect(store.savePostmortemUnlessEdited(draft(incident.id), 1)).toBeNull();
+        // Started from the edit itself (an explicit regenerate): saved on top.
+        expect(store.savePostmortemUnlessEdited(draft(incident.id), 2)).toMatchObject({
+            revision: 3,
+            source: "generated",
+            basedOnRevision: null,
+        });
+    });
+
+    it("adds the provenance columns to a database created before editing existed", () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scribe-migrate-"));
+        const file = path.join(dir, "old.db");
+        try {
+            const old = new Database(file);
+            old.exec(`CREATE TABLE postmortems (
+                incident_id TEXT NOT NULL, revision INTEGER NOT NULL, markdown TEXT NOT NULL,
+                covers_through_seq INTEGER NOT NULL, analysis_revision INTEGER NOT NULL,
+                complete INTEGER NOT NULL, incomplete_reason TEXT, stale INTEGER NOT NULL DEFAULT 0,
+                model TEXT NOT NULL, generated_at TEXT NOT NULL, PRIMARY KEY (incident_id, revision))`);
+            old.prepare(
+                "INSERT INTO postmortems VALUES ('inc_old', 1, '# Old', 3, 1, 1, NULL, 0, 'm', 't')",
+            ).run();
+            old.close();
+
+            // Opening twice shows the migration applies once and is then a no-op.
+            openDatabase(file).close();
+            const store = new SqliteIncidentStore(openDatabase(file));
+            expect(store.getLatestPostmortem("inc_old")).toMatchObject({
+                markdown: "# Old",
+                source: "generated",
+                basedOnRevision: null,
+                editedAt: null,
+            });
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     it("rejects a second bot request for the same incident", () => {

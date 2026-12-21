@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
-import { StreamEventSchema, type IncidentSnapshot, type StreamEvent } from "../../shared/api";
+import {
+    StreamEventSchema,
+    type Caption,
+    type IncidentSnapshot,
+    type StreamEvent,
+} from "../../shared/api";
+import type { IncidentState as CaptureState } from "../../shared/domain";
 import { applyStreamEvent } from "./applyStreamEvent";
+import { CaptionFrames, isCaptionEvent } from "./captionFrames";
 import { errorMessage, getIncident, streamUrl } from "./client";
 
 export type StreamStatus = "connecting" | "open" | "reconnecting" | "closed";
@@ -13,7 +20,12 @@ export interface IncidentState {
     /** Set when the snapshot could not be loaded. */
     error: string | null;
     stream: StreamStatus;
+    /** Live captions: in-progress speech, never part of the snapshot. */
+    captions: Caption[];
 }
+
+/** Once the call is over nobody is speaking, so no caption can still be current. */
+const CAPTURE_OVER: readonly CaptureState[] = ["ending", "finalizing", "completed", "failed"];
 
 /**
  * Loads an incident and keeps it current from the Server-Sent Events stream.
@@ -26,16 +38,24 @@ export interface IncidentState {
  * The stream is the only way updates reach the page. Mutation responses (stop,
  * PATCH, ...) are deliberately not merged: a response can arrive after a newer
  * stream event for the same incident and would roll the screen back.
+ *
+ * Live captions arrive on the same stream but are kept apart from the
+ * snapshot. They are dropped when the stream disconnects (a caption may have
+ * been finalized or cleared while we were away, and the snapshot cannot say),
+ * when capture ends, and when the page moves to another incident.
  */
 export function useIncident(id: string): IncidentState {
     const [snapshot, setSnapshot] = useState<IncidentSnapshot | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [stream, setStream] = useState<StreamStatus>("connecting");
+    const [captions, setCaptions] = useState<Caption[]>([]);
 
     useEffect(() => {
         setSnapshot(null);
         setError(null);
         setStream("connecting");
+        setCaptions([]);
+        const captionFrames = new CaptionFrames(setCaptions);
 
         const controller = new AbortController();
 
@@ -77,6 +97,7 @@ export function useIncident(id: string): IncidentState {
             };
 
             next.onerror = () => {
+                captionFrames.clear();
                 // EventSource reconnects on its own after network errors.
                 if (next.readyState !== EventSource.CLOSED) {
                     setStream("reconnecting");
@@ -98,10 +119,23 @@ export function useIncident(id: string): IncidentState {
             next.onmessage = (message: MessageEvent<string>) => {
                 const event = parseStreamEvent(message.data);
                 if (event === null) return;
+                if (isCaptionEvent(event)) {
+                    captionFrames.apply(event);
+                    return;
+                }
+                if (event.type === "incident" && CAPTURE_OVER.includes(event.incident.state)) {
+                    captionFrames.clear();
+                }
                 if (buffered !== null) {
                     buffered.push(event);
                 } else {
                     setSnapshot((current) => current && applyStreamEvent(current, event));
+                }
+                // A rebuild after transcript recovery retires the old action
+                // items, and events only carry rows that still exist, so
+                // reload the whole record once instead of merging.
+                if (event.type === "reconciliation" && event.reconciliation.rebuilt) {
+                    void loadSnapshot();
                 }
             };
 
@@ -114,10 +148,12 @@ export function useIncident(id: string): IncidentState {
             controller.abort();
             clearTimeout(retryTimer);
             source.close();
+            captionFrames.clear();
         };
     }, [id]);
 
-    return { snapshot, error, stream };
+    const captureOver = snapshot !== null && CAPTURE_OVER.includes(snapshot.incident.state);
+    return { snapshot, error, stream, captions: captureOver ? [] : captions };
 }
 
 /** One malformed event should not take down the workspace, so it is logged and skipped. */

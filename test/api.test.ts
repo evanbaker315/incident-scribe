@@ -25,6 +25,11 @@ describe("dashboard API", () => {
         expect(CapabilitiesSchema.parse(response.body)).toEqual({
             live: { enabled: true, reason: null, region: "us-west-2" },
             llm: { mode: "none", model: null, reason: "not configured in tests" },
+            outputs: {
+                slack: { configured: false, label: null },
+                discord: { configured: false, label: null },
+                replaySendsOutputs: false,
+            },
         });
         expect(JSON.stringify(response.body)).not.toContain("test-api-key");
     });

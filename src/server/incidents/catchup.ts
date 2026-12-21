@@ -22,6 +22,13 @@ import type { WorkflowDeps } from "./ports";
  * Google Meet bots can only message everyone (a direct message returns
  * cannot_direct_message_non_zoom_participant), so the briefing is public and
  * says so.
+ *
+ * Meet gives someone a new participant ID each time they rejoin, so a dropped
+ * connection would look like a new late joiner. Signed-in users also carry a
+ * static participant ID that survives rejoins; people are remembered as
+ * briefed by that ID when it is present. Guests have none, so a guest who
+ * rejoins counts as new, and the cooldown between briefings is what keeps
+ * that from turning into repeated messages.
  */
 
 export interface CatchupOptions {
@@ -64,9 +71,12 @@ export function decideCatchup(args: {
     nowMs: number;
     hasContext: boolean;
     options: CatchupOptions;
+    /** This person (by briefingKey) was already briefed in this call. */
+    alreadyBriefed?: boolean;
 }): CatchupDecision {
     const { incident, participant, nowMs, hasContext, options } = args;
     if (participant.isBot) return { action: "skip", reason: "the joiner is the bot" };
+    if (args.alreadyBriefed) return { action: "skip", reason: "already briefed before rejoining" };
     if (!incident.autoCatchup) return { action: "skip", reason: "automatic briefings are off" };
     if (incident.state !== "recording" || !incident.recordingStartedAt) {
         return { action: "skip", reason: "the call is not being recorded" };
@@ -76,6 +86,14 @@ export function decideCatchup(args: {
         return { action: "skip", reason: "joined with the initial roster" };
     }
     return hasContext ? { action: "brief" } : { action: "wait_for_context" };
+}
+
+/**
+ * Who a briefing was for: the static ID of a signed-in user, which survives a
+ * rejoin, or else the participant ID, which does not.
+ */
+export function briefingKey(participant: Participant): string {
+    return participant.stableId ? `stable:${participant.stableId}` : `id:${participant.id}`;
 }
 
 /** Enough has been said that a briefing would help: a summary plus a couple of timeline entries. */
@@ -154,8 +172,10 @@ function joinNames(names: string[]): string {
 }
 
 interface IncidentQueue {
-    /** Participants waiting for the next grouped send, keyed by participant ID. */
+    /** Participants waiting for the next grouped send, keyed by briefingKey. */
     pending: Map<string, { participant: Participant; expiresAtMs: number }>;
+    /** briefingKeys of everyone a briefing has gone out to. */
+    briefed: Set<string>;
     timer: TimerHandle | null;
     lastSentAtMs: number | null;
 }
@@ -177,19 +197,21 @@ export class CatchupService {
         const incident = store.getIncident(incidentId);
         if (!incident) return;
         const scheduler = runtimes.get(incidentId).scheduler;
+        const queue = this.queueFor(incidentId);
+        const key = briefingKey(participant);
         const decision = decideCatchup({
             incident,
             participant,
             nowMs: scheduler.now(),
             hasContext: this.hasContext(incidentId),
             options: this.options,
+            alreadyBriefed: queue.briefed.has(key),
         });
         if (decision.action === "skip") return;
 
         // A join that arrives before there is anything to say waits (up to
         // contextWaitMs) instead of being dropped; the flush re-checks it.
-        const queue = this.queueFor(incidentId);
-        queue.pending.set(participant.id, {
+        queue.pending.set(key, {
             participant,
             expiresAtMs: scheduler.now() + this.options.contextWaitMs,
         });
@@ -199,9 +221,9 @@ export class CatchupService {
     /** Manual send from the dashboard: ignores the cooldown and the roster guard. */
     async sendNow(incidentId: string): Promise<ChatMessage> {
         const queue = this.queueFor(incidentId);
-        const names = [...queue.pending.values()].map((entry) => entry.participant.name);
+        const waiting = [...queue.pending.values()].map((entry) => entry.participant);
         queue.pending.clear();
-        const message = await this.send(incidentId, names);
+        const message = await this.send(incidentId, waiting);
         if (!message) throw new LifecycleError("not_found", "Incident not found.");
         return message;
     }
@@ -226,7 +248,7 @@ export class CatchupService {
     private queueFor(incidentId: string): IncidentQueue {
         let queue = this.queues.get(incidentId);
         if (!queue) {
-            queue = { pending: new Map(), timer: null, lastSentAtMs: null };
+            queue = { pending: new Map(), briefed: new Set(), timer: null, lastSentAtMs: null };
             this.queues.set(incidentId, queue);
         }
         return queue;
@@ -261,8 +283,10 @@ export class CatchupService {
                 .filter((p) => !p.leftAt)
                 .map((p) => p.id),
         );
-        for (const [id, entry] of queue.pending) {
-            if (!present.has(id) || entry.expiresAtMs <= now) queue.pending.delete(id);
+        for (const [key, entry] of queue.pending) {
+            if (!present.has(entry.participant.id) || entry.expiresAtMs <= now) {
+                queue.pending.delete(key);
+            }
         }
         if (queue.pending.size === 0) return;
 
@@ -275,17 +299,20 @@ export class CatchupService {
             return;
         }
 
-        const names = [...queue.pending.values()].map((entry) => entry.participant.name);
+        const waiting = [...queue.pending.values()].map((entry) => entry.participant);
         queue.pending.clear();
-        await this.send(incidentId, names);
+        await this.send(incidentId, waiting);
     }
 
     /** Returns null if the incident was deleted while the message was being sent. */
-    private async send(incidentId: string, names: string[]): Promise<ChatMessage | null> {
+    private async send(
+        incidentId: string,
+        participants: Participant[],
+    ): Promise<ChatMessage | null> {
         const { store, bus, runtimes } = this.deps;
         const runtime = runtimes.get(incidentId);
         const text = renderCatchupMessage({
-            names,
+            names: participants.map((p) => p.name),
             situation: store.getSituation(incidentId),
             timeline: store.listTimeline(incidentId),
             actions: store.listActions(incidentId),
@@ -327,6 +354,12 @@ export class CatchupService {
             bus.publish(incidentId, { type: "activity", item });
         }
         bus.publish(incidentId, { type: "chat", message });
+        // Only a message Recall accepted (or replay simulated) counts as sent.
+        if (message.status === "accepted" || message.status === "simulated") {
+            const briefed = this.queueFor(incidentId).briefed;
+            for (const participant of participants) briefed.add(briefingKey(participant));
+            this.deps.hooks?.catchupSent(incidentId, message);
+        }
         return message;
     }
 }

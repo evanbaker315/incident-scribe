@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import type { Caption } from "../../../shared/api";
 import type { Utterance } from "../../../shared/domain";
 import { formatTime, pluralize } from "../../lib/format";
+import { inSpokenOrder } from "../../lib/spokenOrder";
 import { Avatar } from "../Avatar";
 import { Icon } from "../Icon";
 import type { EvidenceTarget } from "./evidence";
+import { RecoveredPill } from "./Reconciliation";
 
 interface Props {
     utterances: Utterance[];
@@ -12,12 +15,23 @@ interface Props {
     onClearHighlight: () => void;
     /** Shown when there is no transcript yet, since the reason depends on capture state. */
     emptyMessage: string;
+    /** In-progress speech, replaced by the final utterance when it lands. */
+    captions: Caption[];
+    /** Whether the call is being recorded, which is when captions can appear. */
+    live: boolean;
 }
 
 /** How close to the bottom still counts as "following" the live transcript, in pixels. */
 const FOLLOW_THRESHOLD = 48;
 
-export function TranscriptPanel({ utterances, highlight, onClearHighlight, emptyMessage }: Props) {
+export function TranscriptPanel({
+    utterances,
+    highlight,
+    onClearHighlight,
+    emptyMessage,
+    captions,
+    live,
+}: Props) {
     const listRef = useRef<HTMLOListElement>(null);
     const [following, setFollowing] = useState(true);
 
@@ -28,11 +42,12 @@ export function TranscriptPanel({ utterances, highlight, onClearHighlight, empty
 
     // Keep the newest line in view while the reader is at the bottom. Once they
     // scroll up to read, or are inspecting evidence, new lines must not yank
-    // the view away from what they are looking at.
+    // the view away from what they are looking at. A growing caption shrinks
+    // the list, so it counts as new content too.
     useEffect(() => {
         const list = listRef.current;
         if (list && following && highlight === null) list.scrollTop = list.scrollHeight;
-    }, [utterances.length, following, highlight]);
+    }, [utterances.length, following, highlight, captions, live]);
 
     // Bring the first cited utterance into view when a claim is selected.
     // Keyed on the claim, not the evidence list, so a revision that arrives
@@ -103,10 +118,10 @@ export function TranscriptPanel({ utterances, highlight, onClearHighlight, empty
                     tabIndex={0}
                     aria-label="Live transcript"
                 >
-                    {utterances.map((utterance) => (
+                    {inSpokenOrder(utterances).map((utterance) => (
                         <li
                             key={utterance.id}
-                            className={`utterance ${highlighted.has(utterance.id) ? "is-evidence" : ""}`}
+                            className={`utterance ${highlighted.has(utterance.id) ? "is-evidence" : ""} ${utterance.source === "recovered" ? "is-recovered" : ""}`}
                         >
                             <Avatar name={utterance.speaker} />
                             <span className="utterance-body">
@@ -117,6 +132,7 @@ export function TranscriptPanel({ utterances, highlight, onClearHighlight, empty
                                     </time>
                                     <span className="utterance-id">{utterance.id}</span>
                                 </span>
+                                {utterance.source === "recovered" && <RecoveredPill />}
                                 <span className="utterance-text">{utterance.text}</span>
                             </span>
                         </li>
@@ -124,9 +140,29 @@ export function TranscriptPanel({ utterances, highlight, onClearHighlight, empty
                 </ol>
             )}
 
-            {/* Reserved for live captions (in-progress speech). Hidden until a
-                later phase feeds it, so the layout already has room for it. */}
-            <div className="captions" hidden aria-live="off" />
+            {/* Live captions: what is being said right now, before it is final.
+                The box stays up while recording so the layout does not jump
+                every time someone starts or stops speaking. aria-live is off:
+                announcing every revision would drown out a screen reader, and
+                the final line lands in the transcript anyway. */}
+            <div className="captions" hidden={!live && captions.length === 0} aria-live="off">
+                {captions.length === 0 ? (
+                    <p className="captions-idle">Live captions appear here while someone speaks.</p>
+                ) : (
+                    captions.map((caption) => (
+                        <div key={caption.key} className="caption" data-testid="caption">
+                            <Avatar name={caption.speaker} />
+                            <span className="utterance-body">
+                                <span className="utterance-meta">
+                                    <span className="speaker">{caption.speaker}</span>
+                                    <span className="caption-status">speaking</span>
+                                </span>
+                                <span className="caption-text">{caption.text}</span>
+                            </span>
+                        </div>
+                    ))
+                )}
+            </div>
 
             {!following && utterances.length > 0 && (
                 <button type="button" className="jump-latest" onClick={jumpToLatest}>
