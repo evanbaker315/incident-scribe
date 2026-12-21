@@ -68,7 +68,7 @@ function CaptureControls({ incident }: { incident: Incident }) {
 
     return (
         <div className="capture-controls">
-            {STOPPABLE_STATES.includes(incident.state) && (
+            {incident.mode === "live" && STOPPABLE_STATES.includes(incident.state) && (
                 <button
                     type="button"
                     className="button button-danger"
