@@ -9,6 +9,8 @@ A sample app that sends a [Recall.ai](https://www.recall.ai) meeting bot into an
 - answers to **`@scribe` questions** typed in meeting chat,
 - a **postmortem draft** when the call ends.
 
+![The incident workspace during the simulated incident: current situation, evidence-linked timeline and live transcript, with the cited transcript line highlighted](docs/workspace.png)
+
 It runs locally. A **simulated incident** exercises the whole workflow with no credentials, so you can try it in two minutes.
 
 > Tested on **Google Meet**. Recall supports other platforms, but they are untested with this app and behave differently (for example, chat recipients).
@@ -30,6 +32,8 @@ npm run dev
 Open http://localhost:5173 and click **Run simulated incident**. A fictional payments-API outage plays out in under a minute: three responders talk, a timeline builds up, a late joiner gets a catch-up, and a postmortem draft appears when the call ends.
 
 The simulation is clearly labeled and sends nothing anywhere. It feeds Recall-shaped webhook payloads through the same normalization and ingest code as a live call, with a deterministic mock model and simulated time. See [Replay mode](#replay-mode).
+
+When the call ends, the postmortem draft is written from the same evidence-linked record ([example](docs/postmortem.png)).
 
 ## What Recall does and what this app does
 
