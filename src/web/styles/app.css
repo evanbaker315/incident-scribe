@@ -1853,9 +1853,11 @@ fieldset:disabled .segment input {
     font-weight: 600;
 }
 
-/* Reserved for live captions; hidden until a later phase feeds it. */
+/* Live captions: provisional speech, shown under the transcript while recording. */
 .captions {
     flex: none;
+    display: grid;
+    gap: 6px;
     min-height: 3.25em;
     margin: 0 14px 14px;
     padding: 10px 12px;
@@ -1863,6 +1865,40 @@ fieldset:disabled .segment input {
     border-radius: var(--radius-card);
     background: var(--surface-tint);
     color: var(--muted);
+}
+
+.captions[hidden] {
+    display: none;
+}
+
+.captions-idle {
+    align-self: center;
+    margin: 0;
+    font-size: var(--text-sm);
+}
+
+.caption {
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr);
+    gap: 10px;
+}
+
+.caption .avatar {
+    margin-top: 1px;
+}
+
+.caption-status {
+    color: var(--muted);
+    font-size: var(--text-xs);
+}
+
+/* Greyed and italic: this text can still change until the final line lands. */
+.caption-text {
+    display: block;
+    color: var(--muted);
+    font-style: italic;
+    line-height: 1.5;
+    text-wrap: pretty;
 }
 
 .jump-latest {

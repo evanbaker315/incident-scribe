@@ -10,7 +10,7 @@
  *
  * It runs the simulated incident end to end and exercises every interaction
  * the dashboard adds on top of the data: evidence selection, the replaced
- * entries disclosure, chat/activity tabs, Jump to latest, the auto catch-up
+ * entries disclosure, live captions, chat/activity tabs, Jump to latest, the auto catch-up
  * switch, postmortem regeneration, the postmortem page, theme persistence,
  * the severity control and the phone column switcher. Any console error or
  * /api response of 400 or above fails the run. The incident it creates is
@@ -134,6 +134,17 @@ async function main() {
         });
 
         if (started && incidentId) {
+            await step("live captions appear while someone speaks", async () => {
+                const caption = page.getByTestId("caption").first();
+                await caption.waitFor({ timeout: 60_000 });
+                const text = caption.locator(".caption-text");
+                const words = (await text.textContent())?.trim() ?? "";
+                assert(words.length > 0, "caption has no text");
+                const style = await text.evaluate((el) => getComputedStyle(el).fontStyle);
+                assert(style === "italic", `caption text is ${style}, expected italic`);
+                return `"${words}"`;
+            });
+
             await step("simulation runs to completion", async () => {
                 await page
                     .getByTestId("capture-chip")
@@ -144,6 +155,12 @@ async function main() {
                 const entries = await page.locator(".rail-item").count();
                 assert(lines > 0 && entries > 0, "no transcript or timeline rendered");
                 return `${lines} transcript lines, ${entries} timeline entries`;
+            });
+
+            await step("captions are gone once capture ends", async () => {
+                const count = await page.getByTestId("caption").count();
+                assert(count === 0, `${count} caption(s) still shown after the call ended`);
+                assert(!(await page.locator(".captions").isVisible()), "caption box still shown");
             });
 
             await step("evidence select and clear", async () => {
