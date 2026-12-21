@@ -197,7 +197,7 @@ Admit each speaker bot from the Meet lobby. Speaker bots are billed like any oth
 
 ### Slack and Discord (optional)
 
-Set `SLACK_WEBHOOK_URL` (a Slack [incoming webhook](https://api.slack.com/messaging/webhooks)) and/or `DISCORD_WEBHOOK_URL` (a Discord channel webhook), plus optional `SLACK_LABEL` / `DISCORD_LABEL` such as `#incidents-test`. **New incident** then offers two checkboxes, both unchecked: each incident opts in separately. For an incident that opted in, `src/server/outputs/service.ts` listens to the same workflow hooks as the other modules and posts:
+Set `SLACK_WEBHOOK_URL` (a Slack [incoming webhook](https://api.slack.com/messaging/webhooks)) and/or `DISCORD_WEBHOOK_URL` (a Discord channel webhook), plus optional `SLACK_LABEL` / `DISCORD_LABEL` such as `"#incidents-test"` (quoted: in `.env` an unquoted `#` starts a comment). **New incident** then offers two checkboxes, both unchecked: each incident opts in separately. For an incident that opted in, `src/server/outputs/service.ts` listens to the same workflow hooks as the other modules and posts:
 
 1. **Recording started** (`stateChanged` to `recording`).
 2. **Each catch-up** Recall accepted for meeting chat (`catchupSent`). A failed chat send is never mirrored.
