@@ -1,0 +1,190 @@
+import { fileURLToPath } from "node:url";
+import express, { type Express } from "express";
+import type { Capabilities } from "../shared/api";
+import { liveMode, publicBaseUrl, type Env } from "./config/env";
+import { createApiApp, type ManualActions } from "./http/api";
+import { HookHub } from "./incidents/hooks";
+import { Ingest } from "./incidents/ingest";
+import { BotLifecycle } from "./incidents/lifecycle";
+import { Runtimes } from "./incidents/runtime";
+import { IncidentBus } from "./lib/bus";
+import type { Scheduler } from "./lib/clock";
+import type { LlmProvider } from "./llm/provider";
+import { RecallClient } from "./recall/client";
+import { createRecallWebhookRouter, RecallWebhookInbox } from "./recall/webhooks";
+import { openDatabase, type Db } from "./store/db";
+import { SqliteIncidentStore } from "./store/incidentStore";
+import { WebhookEventStore } from "./store/webhookEvents";
+
+/**
+ * Builds the whole server from its parts. index.ts starts it; tests build it
+ * with an in-memory database.
+ *
+ * Follow one event through the code:
+ *   recall/webhooks.ts    verify, store as pending, 200, then process
+ *   incidents/ingest.ts   write utterances, participants, chat, status
+ *   incidents/hooks.ts    tell the analyzer, catch-up and finalizer
+ *   http/sse.ts           push each change to the dashboard
+ */
+
+export interface ServerOptions {
+    env: Env;
+    /** Defaults to env.DATABASE_PATH. Use ":memory:" in tests. */
+    databasePath?: string;
+    /** The model for incident analysis, or null for transcript-only mode. */
+    llm: LlmProvider | null;
+    /** Optional separate model for the postmortem narrative. */
+    postmortemLlm?: LlmProvider | null;
+    /** What /api/health reports about the model. */
+    llmStatus: Capabilities["llm"];
+    /** Overrides for tests. */
+    recallFetch?: typeof fetch;
+    scheduler?: Scheduler;
+    now?: () => number;
+    /** Built dashboard to serve; null to serve none. Defaults to dist/web. */
+    dashboardDir?: string | null;
+}
+
+const DEFAULT_DASHBOARD_DIR = fileURLToPath(new URL("../../dist/web", import.meta.url));
+
+export interface IncidentScribeServer {
+    db: Db;
+    store: SqliteIncidentStore;
+    webhookEvents: WebhookEventStore;
+    bus: IncidentBus;
+    hooks: HookHub;
+    runtimes: Runtimes;
+    client: RecallClient | null;
+    ingest: Ingest;
+    inbox: RecallWebhookInbox;
+    lifecycle: BotLifecycle;
+    /** Actions the API calls for replay, catch-up and postmortem; filled in below. */
+    manual: Partial<ManualActions>;
+    /** Public listener: Recall webhook routes only. */
+    webhookApp: Express;
+    /** Local listener: dashboard API, SSE and the built dashboard. */
+    apiApp: Express;
+    /** Recovery work to run once at startup. */
+    recover(): Promise<void>;
+}
+
+export function createServer(options: ServerOptions): IncidentScribeServer {
+    const { env } = options;
+    const live = liveMode(env);
+    const publicUrl = publicBaseUrl(env);
+
+    const db = openDatabase(options.databasePath ?? env.DATABASE_PATH);
+    const bus = new IncidentBus();
+    const hooks = new HookHub();
+
+    // The store stamps records with the incident's own clock, so a replayed
+    // incident gets simulated times. `runtimes` is declared just below; the
+    // function only runs after both exist.
+    const store: SqliteIncidentStore = new SqliteIncidentStore(db, {
+        now: (incidentId): number =>
+            incidentId ? runtimes.get(incidentId).scheduler.now() : (options.now ?? Date.now)(),
+    });
+    const webhookEvents = new WebhookEventStore(db);
+
+    const client =
+        live.enabled && env.RECALL_REGION && env.RECALL_API_KEY
+            ? new RecallClient({
+                  region: env.RECALL_REGION,
+                  apiKey: env.RECALL_API_KEY,
+                  fetch: options.recallFetch,
+              })
+            : null;
+
+    const runtimes: Runtimes = new Runtimes({
+        store,
+        client,
+        llm: options.llm,
+        postmortemLlm: options.postmortemLlm,
+        scheduler: options.scheduler,
+    });
+
+    const ingest = new Ingest({ store, bus, hooks, runtimes, botName: env.BOT_NAME });
+    const inbox = new RecallWebhookInbox({
+        events: webhookEvents,
+        store,
+        ingest,
+        secret: env.RECALL_WEBHOOK_SECRET ?? "",
+        now: options.now,
+    });
+    const lifecycle = new BotLifecycle({
+        store,
+        bus,
+        hooks,
+        runtimes,
+        client,
+        publicUrl: live.enabled ? publicUrl : null,
+        liveDisabledReason: live.reason,
+        botName: env.BOT_NAME,
+        analysisMode: options.llm ? options.llm.name : "none",
+        unmatched: inbox,
+    });
+
+    // -----------------------------------------------------------------------
+    // WIRING POINT 1: workflow listeners.
+    // Each module receives { store, bus, runtimes } (WorkflowDeps) and
+    // registers the hooks it needs, e.g.:
+    //     hooks.add(createAnalyzer({ store, bus, runtimes }));
+    //     hooks.add(createCatchup({ store, bus, runtimes }));
+    //     hooks.add(createFinalizer({ store, bus, runtimes }));
+    // -----------------------------------------------------------------------
+
+    // -----------------------------------------------------------------------
+    // WIRING POINT 2: actions the dashboard can trigger. Any left undefined
+    // answer 501, e.g.:
+    //     manual.startReplay = (speed) => replay.start(speed);
+    //     manual.sendCatchup = (id) => catchup.sendNow(id);
+    //     manual.regeneratePostmortem = (id) => finalizer.regenerate(id);
+    // -----------------------------------------------------------------------
+    const manual: Partial<ManualActions> = {};
+
+    const capabilities = (): Capabilities => ({
+        live: { enabled: live.enabled, reason: live.reason, region: env.RECALL_REGION ?? null },
+        llm: options.llmStatus,
+    });
+
+    const webhookApp = express();
+    webhookApp.disable("x-powered-by");
+    webhookApp.use(createRecallWebhookRouter(inbox));
+    // Everything else on the public port is a 404 with no detail.
+    webhookApp.use((_req, res) => {
+        res.status(404).json({ error: "not found" });
+    });
+
+    const apiApp = createApiApp({
+        store,
+        bus,
+        lifecycle,
+        runtimes,
+        capabilities,
+        manual,
+        dashboardDir:
+            options.dashboardDir === undefined ? DEFAULT_DASHBOARD_DIR : options.dashboardDir,
+    });
+
+    return {
+        db,
+        store,
+        webhookEvents,
+        bus,
+        hooks,
+        runtimes,
+        client,
+        ingest,
+        inbox,
+        lifecycle,
+        manual,
+        webhookApp,
+        apiApp,
+        async recover() {
+            // Events stored before a crash or restart, in arrival order.
+            await inbox.resumePending();
+            // Incidents whose Create Bot outcome was never recorded.
+            await lifecycle.reconcileRequesting();
+        },
+    };
+}
