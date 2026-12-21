@@ -151,3 +151,12 @@ export function regeneratePostmortem(id: string): Promise<Postmortem> {
 export function deleteIncident(id: string): Promise<void> {
     return request("DELETE", incidentPath(id), null);
 }
+
+/** "Delete Recall media now": Recall deletes the recording media it stored for the bot. */
+export function deleteRecallMedia(id: string): Promise<{ deletedAt: string }> {
+    return request(
+        "POST",
+        `${incidentPath(id)}/recall-media/delete`,
+        z.object({ deletedAt: z.string() }),
+    );
+}

@@ -5,6 +5,7 @@ import { SeveritySchema } from "../../shared/domain";
 import { createIncident } from "../data/client";
 import { useMutation } from "../lib/useMutation";
 import { Icon } from "./Icon";
+import { ZeroDataRetentionField } from "./ZeroDataRetention";
 
 const FIELD_LABELS: Record<string, string> = {
     title: "Title",
@@ -42,6 +43,7 @@ export function NewIncidentForm({ capabilities }: { capabilities: Capabilities |
             service: String(form.get("service") ?? "").trim() || null,
             severity: severity === "" ? null : severity,
             autoCatchup: form.get("autoCatchup") === "on",
+            zeroDataRetention: form.get("zeroDataRetention") === "on",
         });
         if (!parsed.success) {
             const issue = parsed.error.issues[0];
@@ -127,6 +129,7 @@ export function NewIncidentForm({ capabilities }: { capabilities: Capabilities |
                     <span className="switch-track" aria-hidden="true" />
                     <span>Post a catch-up in the meeting chat when someone joins late</span>
                 </label>
+                <ZeroDataRetentionField />
                 <div className="form-actions">
                     <button type="submit" className="button button-secondary">
                         <Icon name="send" />

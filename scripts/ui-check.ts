@@ -10,7 +10,7 @@
  *
  * It runs the simulated incident end to end and exercises every interaction
  * the dashboard adds on top of the data: evidence selection, the replaced
- * entries disclosure, chat/activity tabs, Jump to latest, the auto catch-up
+ * entries disclosure, the zero-data-retention switch, chat/activity tabs, Jump to latest, the auto catch-up
  * switch, postmortem regeneration, the postmortem page, theme persistence,
  * the severity control and the phone column switcher. Any console error or
  * /api response of 400 or above fails the run. The incident it creates is
@@ -93,6 +93,17 @@ async function main() {
             assert((await checked()) === "SEV2", "SEV2 did not become selected");
             await control.getByRole("radio", { name: "Not set", exact: true }).click();
             assert((await checked()) === "", "could not return to Not set");
+        });
+
+        await step("zero data retention switch: present, off by default (no submit)", async () => {
+            const zdr = page.getByTestId("zdr-checkbox");
+            assert((await zdr.count()) === 1, "ZDR switch missing");
+            assert(!(await zdr.isChecked()), "ZDR is on by default");
+            const help = await page.locator("#zdr-help").textContent();
+            assert(
+                help?.includes("Recall won't retain recording media for this call."),
+                "ZDR helper text missing",
+            );
         });
 
         await step("theme toggle cycles and persists across reload", async () => {
