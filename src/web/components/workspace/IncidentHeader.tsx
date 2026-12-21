@@ -1,8 +1,14 @@
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import type { IncidentSnapshot } from "../../../shared/api";
 import type { ChatMessage, Incident, Participant, Postmortem } from "../../../shared/domain";
-import { regeneratePostmortem, sendCatchup, stopCapture, updateIncident } from "../../data/client";
+import {
+    deleteIncident,
+    regeneratePostmortem,
+    sendCatchup,
+    stopCapture,
+    updateIncident,
+} from "../../data/client";
 import {
     CATCHUP_STATES,
     STOPPABLE_STATES,
@@ -42,7 +48,10 @@ export function IncidentHeader({ snapshot }: { snapshot: IncidentSnapshot }) {
                 <CaptureControls incident={incident} />
             </div>
 
-            <Participants participants={snapshot.participants} />
+            <Participants
+                participants={snapshot.participants}
+                ended={CAPTURE_OVER.includes(incident.state)}
+            />
             <PostmortemStatus incident={incident} postmortem={snapshot.postmortem} />
         </header>
     );
@@ -113,19 +122,79 @@ function CaptureControls({ incident }: { incident: Incident }) {
                     {error}
                 </p>
             )}
+            {(incident.state === "created" ||
+                incident.state === "completed" ||
+                incident.state === "failed") && <DeleteIncident incident={incident} />}
         </div>
     );
 }
 
-function Participants({ participants }: { participants: Participant[] }) {
+/**
+ * Deletes the incident's local data (transcript, record, postmortem). A
+ * second click confirms, so one stray click can't remove a record. Recall's
+ * copy is separate and expires on its own; see the README.
+ */
+function DeleteIncident({ incident }: { incident: Incident }) {
+    const navigate = useNavigate();
+    const [confirming, setConfirming] = useState(false);
+    const remove = useMutation(async () => {
+        await deleteIncident(incident.id);
+        navigate("/");
+    });
+
+    if (!confirming) {
+        return (
+            <button
+                type="button"
+                className="button button-small"
+                onClick={() => setConfirming(true)}
+            >
+                Delete incident
+            </button>
+        );
+    }
+    return (
+        <span className="delete-confirm">
+            <span className="small">Delete the transcript and record from this app?</span>
+            <button
+                type="button"
+                className="button button-small button-danger"
+                onClick={() => void remove.run()}
+                disabled={remove.pending}
+            >
+                {remove.pending ? "Deleting…" : "Delete permanently"}
+            </button>
+            <button
+                type="button"
+                className="button button-small"
+                onClick={() => setConfirming(false)}
+            >
+                Cancel
+            </button>
+            {remove.error && (
+                <span className="form-error" role="alert">
+                    {remove.error}
+                </span>
+            )}
+        </span>
+    );
+}
+
+/** Once the bot has left, Recall sends no more leave events, so presence is frozen. */
+const CAPTURE_OVER: readonly Incident["state"][] = ["ending", "finalizing", "completed", "failed"];
+
+function Participants({ participants, ended }: { participants: Participant[]; ended: boolean }) {
     // Rejoining creates a new participant record, so "present" is leftAt === null.
-    const present = participants.filter((participant) => participant.leftAt === null);
+    // After capture, list everyone who was seen instead (one entry per name).
+    const present = ended
+        ? [...new Map(participants.map((p) => [p.name, p])).values()]
+        : participants.filter((participant) => participant.leftAt === null);
     const people = present.filter((participant) => !participant.isBot);
     const bots = present.filter((participant) => participant.isBot);
 
     return (
         <div className="participants">
-            <h2 className="small">In the call</h2>
+            <h2 className="small">{ended ? "Seen in the call" : "In the call"}</h2>
             {present.length === 0 ? (
                 <p className="muted small">Nobody yet.</p>
             ) : (

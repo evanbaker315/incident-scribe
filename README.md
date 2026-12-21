@@ -1,28 +1,213 @@
 # Incident Scribe
 
-A sample app that sends a [Recall.ai](https://www.recall.ai) meeting bot into an incident call and turns the live conversation into an evidence-backed incident record: a timeline, the current situation, open actions, catch-up briefings for people who join late, and a postmortem draft when the call ends.
+A sample app that sends a [Recall.ai](https://www.recall.ai) meeting bot into an incident call and turns the live conversation into an evidence-backed incident record:
 
-> **Status:** under construction. This README is filled in as features land.
+- a **timeline** of observations, hypotheses, decisions and mitigations, each linked to the transcript lines that support it,
+- the **current situation**, with root cause kept as *unknown* until someone actually confirms it,
+- **action items** with owners only when someone was explicitly assigned,
+- a **catch-up briefing** posted in meeting chat when someone joins late,
+- answers to **`@scribe` questions** typed in meeting chat,
+- a **postmortem draft** when the call ends.
+
+It runs locally. A **simulated incident** exercises the whole workflow with no credentials, so you can try it in two minutes.
+
+> Tested on **Google Meet**. Recall supports other platforms, but they are untested with this app and behave differently (for example, chat recipients).
 
 ## Why incident response
 
-Incident calls are spontaneous, people come and go, and the facts change minute to minute. Recall customers such as [Rootly](https://www.recall.ai/customers/rootly) and [incident.io](https://www.recall.ai/customers/incident-io) capture incident-call context with Recall. This app is a small, readable starting point for a developer building that kind of feature.
+Incident calls are spontaneous, people come and go, and facts change minute to minute. The useful moment for a scribe is *during* the call, not after it. Recall customers such as [Rootly](https://www.recall.ai/customers/rootly) and [incident.io](https://www.recall.ai/customers/incident-io) capture incident-call context with Recall. This repo is a small, readable starting point for a developer building that kind of feature into an incident-management or internal on-call tool.
 
 ## Quickstart: simulated incident (no credentials)
 
+Requires Node 22.12 or newer (`.nvmrc` pins 24).
+
 ```sh
-nvm use            # Node 22.12 or newer
+nvm use
 npm install
 npm run dev
 ```
 
-Open http://localhost:5173 and click **Run simulated incident**.
+Open http://localhost:5173 and click **Run simulated incident**. A fictional payments-API outage plays out in under a minute: three responders talk, a timeline builds up, a late joiner gets a catch-up, and a postmortem draft appears when the call ends.
 
-## Live mode
+The simulation is clearly labeled and sends nothing anywhere. It feeds Recall-shaped webhook payloads through the same normalization and ingest code as a live call, with a deterministic mock model and simulated time. See [Replay mode](#replay-mode).
 
-Coming soon: Recall setup, tunnel, webhooks and a Google Meet walkthrough.
+## What Recall does and what this app does
 
-**Tested platform:** Google Meet. Other platforms Recall supports are untested with this app.
+| Recall.ai | This app |
+| --- | --- |
+| Joins the meeting as a bot ([Create Bot](https://docs.recall.ai/reference/bot_create)) | Starts a bot on demand when you open an incident |
+| Real-time, speaker-attributed transcription ([`recallai_streaming`, low-latency](https://docs.recall.ai/docs/recallai-transcription)) | Stores finalized utterances and links every generated claim back to them |
+| Participant join/leave and chat events ([real-time webhooks](https://docs.recall.ai/docs/real-time-webhook-endpoints)) | Detects late joiners and `@scribe` questions |
+| Bot lifecycle events ([status webhooks](https://docs.recall.ai/docs/bot-status-change-events)) | Shows capture status and finalizes the postmortem |
+| Sends chat messages into the meeting ([Send Chat Message](https://docs.recall.ai/reference/bot_send_chat_message_create)) | Writes the catch-up and answers |
+| Signs every webhook ([verification](https://docs.recall.ai/docs/authenticating-requests-from-recallai)) | Verifies signatures before trusting anything |
+| Stores the recording for 24 hours ([retention](https://docs.recall.ai/docs/storage-and-playback)) | Keeps its own copy of the transcript in local SQLite |
+
+Incident analysis (turning transcript into structured incident data) happens in this app, with the Anthropic API.
+
+## Architecture
+
+```
+ Google Meet call
+      │  Recall bot joins as a participant
+      ▼
+ Recall.ai
+      │  real-time webhooks: transcript.data, participant join/leave, chat_message
+      │  status webhooks:    bot.joining_call … bot.call_ended, bot.done
+      ▼
+ tunnel ──▶ webhook listener :4000      only /webhooks/recall/* is exposed
+              1. verify the signature on the raw body
+              2. store the raw event as "pending" (dedupe on webhook-id)
+              3. return 200
+              4. normalize and ingest, then mark "processed"
+                     │
+                     ▼
+               SQLite (data/incident-scribe.db)
+                     │
+      ┌──────────────┼───────────────┬──────────────────┐
+      ▼              ▼               ▼                  ▼
+  analyzer       catch-up        @scribe            finalizer
+ (model, in     (late joiners)   (chat questions)   (postmortem when
+  batches)                                           the call ends)
+      │              │               │                  │
+      ▼              └───── Recall Send Chat ◀──────────┘
+  Anthropic API
+                     │
+                     ▼
+  local API + Server-Sent Events :4001 (127.0.0.1 only) ──▶ dashboard
+```
+
+The webhook listener and the dashboard API are separate listeners on purpose. Only port 4000 is forwarded by the tunnel; the dashboard and the "start a bot" API have no authentication and stay on localhost.
+
+### Follow one event through the code
+
+| Step | File |
+| --- | --- |
+| 1. Create a bot with real-time endpoints | `src/server/incidents/lifecycle.ts`, `src/server/recall/client.ts` |
+| 2. Receive a webhook, verify it, store it, return 200 | `src/server/recall/webhooks.ts`, `src/server/recall/verify.ts` |
+| 3. Translate Recall's payload into app events | `src/server/recall/normalize.ts` |
+| 4. Store the utterance, participant or status | `src/server/incidents/ingest.ts` |
+| 5. Analyze new utterances in batches | `src/server/incidents/analyzer.ts`, `src/server/llm/` |
+| 6. Check the model's claims against the transcript | `src/server/incidents/guards.ts` |
+| 7. Push the change to the dashboard | `src/server/http/sse.ts`, `src/web/data/useIncident.ts` |
+| 8. Brief a late joiner in meeting chat | `src/server/incidents/catchup.ts` |
+| 9. Write the postmortem when the call ends | `src/server/incidents/finalize.ts`, `src/server/incidents/postmortem.ts` |
+
+`src/server/incidents/ports.ts` describes the interfaces between these steps.
+
+## Live mode on Google Meet
+
+### 1. Recall.ai
+
+In your Recall dashboard (use your workspace's region, e.g. `https://us-west-2.recall.ai/dashboard`):
+
+1. **Developers → API Keys → Create API Key.**
+2. **Developers → API Keys → Create Workspace Secret.** Recall only signs webhooks after this secret exists; without it every webhook is rejected.
+3. **Webhooks → Add Endpoint** at `https://<your-tunnel-domain>/webhooks/recall/status`, subscribed to at least: `bot.joining_call`, `bot.in_waiting_room`, `bot.in_call_not_recording`, `bot.recording_permission_allowed`, `bot.recording_permission_denied`, `bot.in_call_recording`, `bot.call_ended`, `bot.done`, `bot.fatal`, `transcript.failed`, `recording.failed`. (Real-time events don't need dashboard setup; the app requests them per bot.)
+
+### 2. A public HTTPS tunnel
+
+Recall needs to reach your webhook listener. With [ngrok](https://ngrok.com) and a free static domain:
+
+```sh
+ngrok http 4000 --url https://<your-static-domain>
+```
+
+A static domain matters: the status-webhook endpoint in the dashboard points at it, so a URL that changes on every restart breaks lifecycle events.
+
+### 3. Configure
+
+```sh
+cp .env.example .env
+```
+
+| Variable | Value |
+| --- | --- |
+| `RECALL_REGION` | Your workspace region, e.g. `us-west-2` |
+| `RECALL_API_KEY` | From step 1 |
+| `RECALL_WEBHOOK_SECRET` | The workspace secret, starts with `whsec_` |
+| `PUBLIC_URL` | `https://<your-static-domain>` (no trailing slash) |
+| `ANTHROPIC_API_KEY` | For incident analysis. Without it, live calls run in transcript-only mode |
+| `LLM_MODEL` | Default `claude-haiku-5-5` |
+
+### 4. Run a call
+
+1. `npm run dev`, then open http://localhost:5173.
+2. Start a Google Meet you host, and paste its link into **New incident**.
+3. **Admit "Incident Scribe"** when Meet asks. Anonymous bots wait in the lobby until a host lets them in.
+4. The bot posts a pinned notice that the call is transcribed and analyzed by AI. Make sure everyone on the call agrees to that.
+5. Talk through the incident. Transcript lines appear within a few seconds; the timeline updates in short batches.
+6. Have someone join late: a catch-up appears in meeting chat a few seconds later. Try `@scribe status` in chat.
+7. Click **Stop capture** (or end the meeting). The postmortem draft is written once the last events have arrived and been analyzed.
+
+## Design decisions
+
+- **Evidence over trust.** Every timeline entry, action and root-cause statement cites transcript lines, and consequential claims carry a verbatim quote. Click an entry to see its source lines highlighted.
+- **Safeguards, not guarantees.** Model output is validated with a schema, then checked in code: claims must cite real utterances, quotes must appear in the cited utterance, "confirmed" root causes are downgraded when the quote hedges ("might", "not confirmed"), and owners require explicit assignment language. These reduce and expose hallucinations; they cannot prove a claim is true. The postmortem is a draft for human review.
+- **Unknown is a valid answer.** Root cause, impact and owners stay empty until the call establishes them. A call ending is never treated as the incident being resolved.
+- **Acknowledge fast, process after.** Webhooks are verified, stored and acknowledged before any model call, because Recall delivers real-time events one at a time and a slow handler delays every event behind it.
+- **Idempotent everywhere.** Recall retries; `webhook-id` deduplicates deliveries, and bot creation sends an `Idempotency-Key` so a retried request can't put two bots in one call.
+- **Catch-up without a model call.** The briefing is rendered from the record the analyzer already keeps, so it arrives seconds after the join.
+- **Simulated time.** Every time-based rule goes through a scheduler, so replay is deterministic at any speed.
+
+## Platform notes (verified on Google Meet)
+
+- Bots can only send chat to **everyone**. A direct message returns `400 cannot_direct_message_non_zoom_participant`, so catch-ups are public and labeled that way.
+- The bot's own chat messages are not echoed back as events, so a sent message can be shown as "accepted by Recall" but not confirmed as seen.
+- Incoming chat messages arrive as `participant_events.chat_message`.
+- People already in the call get a `participant_events.join` when recording starts; the catch-up ignores that initial roster.
+- On rejoin, Meet gives a participant a new ID. Signed-in users also carry a stable `static_participant_id`.
+- With `video_mixed_mp4: null` the recording keeps only the transcript, participant events and meeting metadata.
+
+## Replay mode
+
+`src/server/replay/scenario.ts` is a readable script of a fictional incident. It is turned into webhook payloads with the same shape Recall sends, and fed through `normalize` and `ingest`, the same code a live webhook goes through after verification. The simulation uses:
+
+- a virtual clock, so batching, catch-up timing and finalization behave as they would in a real call;
+- a deterministic mock model (`src/server/llm/mock.ts`);
+- a chat sender that records messages as "simulated" instead of sending them.
+
+Signature verification is not part of the replay path; it has its own tests.
+
+## Privacy and data
+
+- **Recall** stores the recording for 24 hours (`retention: {type: "timed", hours: 24}`), with video turned off. To delete it sooner, call [Delete Bot Media](https://docs.recall.ai/reference/bot_delete_media_create).
+- **This app** stores transcripts in `data/incident-scribe.db`. Delete an incident from the dashboard, or delete the file.
+- **The Anthropic API** receives transcript excerpts and the incident record for analysis.
+- For zero data retention on Recall's side, set `recording_config.retention` to `null` in `src/server/recall/client.ts`. Recall then keeps nothing, so anything the app fails to receive in real time cannot be recovered later. See [Zero Data Retention](https://docs.recall.ai/docs/zero-data-retention).
+
+Use fictional incidents and get consent from everyone on a test call.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+| --- | --- |
+| Bot stays in "waiting for admission" | Nobody admitted it. On Meet, only the host (or someone in the host's organization) sees the prompt. |
+| Bot fails with `google_meet_bot_blocked` or `google_meet_knocking_disabled` | The meeting doesn't allow guests to ask to join. Check Meet's host controls. |
+| Every webhook gets 401 | `RECALL_WEBHOOK_SECRET` is wrong, or no workspace secret has been created yet (no signature headers are sent until one exists). |
+| No transcript, but status updates arrive | Real-time endpoint URL unreachable: check that `PUBLIC_URL` matches the running tunnel. |
+| Status stuck on "requesting a bot" | Recall's on-demand bot pool was empty (HTTP 507). The app retries using `Retry-After`. |
+| Transcript arrives minutes late | `recallai_streaming` was set to `prioritize_accuracy` (the default). This app uses `prioritize_low_latency`. |
+| "Transcript-only mode" banner | `ANTHROPIC_API_KEY` is missing or the startup check failed. Transcript capture still works. |
+| Catch-up never sent | It needs a summary and at least two timeline entries first, it skips people who were in the call when recording started, and it waits 45 seconds between briefings. |
+
+## Extending it
+
+- **Another model provider:** implement `LlmProvider` in `src/server/llm/provider.ts` and return it from `src/server/llm/index.ts`.
+- **Another trigger:** start incidents from PagerDuty or Slack by calling the same function the "New incident" form uses (`lifecycle.ts`).
+- **Another output:** post the catch-up or postmortem to Slack by subscribing to the same workflow hooks as `catchup.ts`.
+- **Another store:** `IncidentStore` in `ports.ts` is the only interface the workflow depends on.
+
+## Development
+
+```sh
+npm test           # unit and integration tests
+npm run typecheck
+npm run lint
+npm run build
+```
+
+Project conventions for contributors and coding agents are in [CLAUDE.md](./CLAUDE.md).
 
 ## License
 
