@@ -1,64 +1,124 @@
 /*
- * Design tokens. Components only use these variables, so the dark theme is a
- * matter of redefining them here.
+ * Design tokens: the single source for both themes.
  *
- * Yellow is reserved for evidence: a transcript line that backs a claim looks
- * like it was marked with a highlighter. Violet is reserved for simulation, so
- * a replay is never mistaken for a live call on a shared screen.
+ * Every color token is written as light-dark(<light>, <dark>), so a theme is
+ * chosen by setting color-scheme, not by redefining variables:
+ *   - no data-theme attribute: follow the operating system
+ *   - data-theme="light" / "dark": the reader's choice from the nav toggle
+ *
+ * scripts/contrast-check.ts parses this file and checks every text and
+ * background pair the stylesheet uses, in both themes, against WCAG AA. Keep
+ * one token per line in the form `--name: light-dark(#light, #dark);` (or a
+ * plain `#hex` when both themes share it) so the parser can read it.
+ *
+ * Blue usage: --primary is for button fills, icons, focus rings and large
+ * text. Normal-size blue text always uses --link, which keeps 4.5:1 on every
+ * tint. The glowing highlight box (--glow) marks selected evidence and the
+ * transcript lines it cites; nothing else uses it.
  */
 :root {
-    color-scheme: light;
+    color-scheme: light dark;
 
-    --font-body:
-        "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI",
-        sans-serif;
+    /* Surfaces */
+    --canvas: light-dark(#f7f9fc, #0b1220);
+    --canvas-wash: light-dark(#e5eeff, #10203d);
+    --surface: light-dark(#ffffff, #121a2b);
+    --surface-tint: light-dark(#f5f9ff, #16213a);
+    --surface-sunk: light-dark(#eef2f7, #0e1626);
+    --card-edge: light-dark(#ffffff00, #243049);
 
-    --bg: #f1f3f6;
-    --surface: #ffffff;
-    --surface-sunk: #e8ecf1;
-    --ink: #17202b;
-    --ink-muted: #586373;
-    --line: #d3d9e1;
-    --line-strong: #17202b;
+    /* Text */
+    --ink: light-dark(#011636, #f1f1f2);
+    --ink-2: light-dark(#22272e, #d4dae4);
+    --muted: light-dark(#546275, #9aa6b8);
+    --placeholder: light-dark(#6b7684, #8290a5);
 
-    --accent: #1f4f9c;
-    --accent-hover: #163c79;
-    --accent-ink: #ffffff;
+    /* Lines. --line is decorative; --field-edge outlines inputs at 3:1. */
+    --line: light-dark(#e1e4e8, #243049);
+    --line-soft: light-dark(#edf0f3, #1b2539);
+    --field-edge: light-dark(#8a94a3, #63738e);
 
-    --evidence-bg: #fff0a3;
-    --evidence-edge: #d4a000;
-    --evidence-ink: #3d3000;
+    /* Blue */
+    --primary: light-dark(#0d6efd, #6ea8fe);
+    --primary-top: light-dark(#0d6efd, #8ab9ff);
+    --primary-bottom: light-dark(#0159db, #6ea8fe);
+    --primary-hover: light-dark(#0159db, #a5c8ff);
+    --primary-press: light-dark(#0048b3, #6ea8fe);
+    --on-primary: light-dark(#ffffff, #03142e);
+    --link: light-dark(#0159db, #8ab9ff);
+    --primary-50: light-dark(#f0f5ff, #111d33);
+    --primary-100: light-dark(#e5eeff, #15284a);
+    --primary-200: light-dark(#dae7ff, #1b3561);
+    --glow: light-dark(#0d6efd1f, #6ea8fe33);
+    --focus: light-dark(#0d6efd, #6ea8fe);
 
-    --simulation-bg: #4a2d86;
-    --simulation-ink: #ffffff;
+    /* Status */
+    --danger: light-dark(#842029, #ffb3b8);
+    --danger-bg: light-dark(#f8d7da, #3b1a22);
+    --danger-solid: light-dark(#b4232f, #f2777c);
+    --danger-solid-hover: light-dark(#922029, #f79499);
+    --on-danger: light-dark(#ffffff, #1d0609);
+    --warn: light-dark(#ffc107, #ffca2c);
+    --warn-ink: light-dark(#8a5a00, #f5c76b);
+    --warn-bg: light-dark(#fff3cd, #33270c);
+    --success: light-dark(#1f9d55, #4cc38a);
+    --success-ink: light-dark(#15703f, #73d69f);
+    --success-bg: light-dark(#e3f5ec, #0f2e20);
+    --rec: light-dark(#e5484d, #ff6369);
+    --rec-bg: light-dark(#fdeced, #3b1a22);
 
-    --info-bg: #e5edf8;
-    --info-ink: #1d3b6b;
-    --warn-bg: #fdf1dc;
-    --warn-ink: #6f4300;
-    --error-bg: #fbe6e4;
-    --error-ink: #8c1d16;
-    --ok-ink: #24683f;
-    --danger: #b3261e;
-    --danger-hover: #8f1e18;
+    /* Simulation banner: navy in light, a deep blue in dark. */
+    --sim-bg: light-dark(#011636, #182c55);
+    --sim-ink: light-dark(#ffffff, #f1f1f2);
+    --sim-pill-bg: light-dark(#ffffff, #f1f1f2);
+    --sim-pill-ink: light-dark(#011636, #0b1220);
 
-    --sev1: #b3261e;
-    --sev2: #b85300;
-    --sev3: #7d6400;
-    --sev4: #586373;
+    /* Timeline kinds: dots on the rail, always next to a text label. */
+    --kind-observation: light-dark(#7d8796, #8f9bb0);
+    --kind-hypothesis: light-dark(#7a5af8, #a48fff);
+    --kind-decision: light-dark(#0d6efd, #6ea8fe);
+    --kind-attempt: light-dark(#b97f00, #f0b429);
+    --kind-result: light-dark(#1f9d55, #4cc38a);
 
-    --state-recording: #d0302a;
-    --state-progress: #2f68d0;
-    --state-done: #2e7d4f;
-    --state-failed: #b3261e;
+    /* Speaker avatars: five tints, picked by a hash of the name. */
+    --avatar-1-bg: light-dark(#dae7ff, #1b3561);
+    --avatar-1-ink: light-dark(#0b3d91, #cfe0ff);
+    --avatar-2-bg: light-dark(#d4f1ec, #0f3330);
+    --avatar-2-ink: light-dark(#0b5c55, #a6e8de);
+    --avatar-3-bg: light-dark(#ebe4ff, #2a2150);
+    --avatar-3-ink: light-dark(#4b2a99, #d6cbff);
+    --avatar-4-bg: light-dark(#ffeccc, #3a2a0b);
+    --avatar-4-ink: light-dark(#7a4b00, #ffd98a);
+    --avatar-5-bg: light-dark(#ffe1e4, #3d1a20);
+    --avatar-5-ink: light-dark(#8c1d2b, #ffc2c8);
 
-    --kind-observation: #6b7686;
-    --kind-hypothesis: #0f7a84;
-    --kind-decision: #1f4f9c;
-    --kind-mitigation-attempt: #b85300;
-    --kind-mitigation-result: #2e7d4f;
+    /* Depth (Recall's card shadow; a hairline edge stands in for it in dark). */
+    --shadow-hair: light-dark(#1d212766, #000000b3);
+    --shadow-soft: light-dark(#1d21271a, #00000059);
+    --shadow-blue: light-dark(#00398c1a, #00000040);
+    --sheen: light-dark(#ffffff40, #ffffff33);
+    --inset-blue: light-dark(#dde6f4, #0b1324);
+    --shadow-card: 0 0 1px var(--shadow-hair), 0 4px 10px -4px var(--shadow-soft);
+    --shadow-float: 0 0 1px var(--shadow-hair), 0 12px 32px -12px var(--shadow-soft);
+    --shadow-glow: 0 0 0 4px var(--glow);
 
-    --radius: 6px;
+    /* Shape */
+    --radius-button: 6px;
+    --radius-card: 12px;
+    --radius-panel: 20px;
+    --radius-pill: 100px;
+
+    /* Type */
+    --font-body: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --text-xs: 0.8125rem;
+    --text-sm: 0.875rem;
+    --text-base: 1rem;
+    --text-md: 1.125rem;
+    --text-lg: 1.375rem;
+    --tracking-tight: -0.03em;
+
+    /* Spacing */
     --space-1: 4px;
     --space-2: 8px;
     --space-3: 12px;
@@ -66,61 +126,17 @@
     --space-5: 24px;
     --space-6: 32px;
     --space-7: 48px;
+    --space-8: 72px;
 
-    --text-sm: 0.8125rem;
-    --text-base: 1rem;
-    --text-md: 1.0625rem;
-    --text-lg: 1.375rem;
-    --text-xl: 1.875rem;
+    /* Motion */
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --enter: 160ms;
 }
 
-@media (prefers-color-scheme: dark) {
-    :root {
-        color-scheme: dark;
+:root[data-theme="light"] {
+    color-scheme: light;
+}
 
-        --bg: #121922;
-        --surface: #1a232f;
-        --surface-sunk: #0e141b;
-        --ink: #e5eaf1;
-        --ink-muted: #9aa6b6;
-        --line: #2d3948;
-        --line-strong: #c9d2de;
-
-        --accent: #8fb3f5;
-        --accent-hover: #b3cbf8;
-        --accent-ink: #0e141b;
-
-        --evidence-bg: #4a3d05;
-        --evidence-edge: #e6b800;
-        --evidence-ink: #fff2bd;
-
-        --simulation-bg: #5b3da0;
-        --simulation-ink: #ffffff;
-
-        --info-bg: #1c2b42;
-        --info-ink: #c7d8f5;
-        --warn-bg: #3a2a0f;
-        --warn-ink: #f5d9a6;
-        --error-bg: #431c1a;
-        --error-ink: #f8c5c0;
-        --ok-ink: #8fd3a8;
-        --danger: #e0574e;
-        --danger-hover: #ec7d75;
-
-        --sev1: #f07167;
-        --sev2: #f09a4a;
-        --sev3: #d9c15a;
-        --sev4: #9aa6b6;
-
-        --state-recording: #f0605a;
-        --state-progress: #7ea6f0;
-        --state-done: #6cc58f;
-        --state-failed: #f07167;
-
-        --kind-observation: #9aa6b6;
-        --kind-hypothesis: #4fc4cc;
-        --kind-decision: #8fb3f5;
-        --kind-mitigation-attempt: #f09a4a;
-        --kind-mitigation-result: #6cc58f;
-    }
+:root[data-theme="dark"] {
+    color-scheme: dark;
 }

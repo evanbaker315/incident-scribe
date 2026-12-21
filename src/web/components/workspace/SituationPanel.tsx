@@ -13,7 +13,12 @@ export function SituationPanel({ situation, analysisMode, ...selection }: Props)
             <div className="panel-heading">
                 <h2 id="situation-heading">Current situation</h2>
                 {situation && (
-                    <span className="muted small">Updated {formatTime(situation.updatedAt)}</span>
+                    <span className="panel-count">
+                        Updated{" "}
+                        <time dateTime={situation.updatedAt}>
+                            {formatTime(situation.updatedAt)}
+                        </time>
+                    </span>
                 )}
             </div>
 
@@ -40,26 +45,35 @@ function SituationBody({
             <p className="briefing">{situation.briefing}</p>
 
             <dl className="facts">
-                <div>
+                <div className="fact">
                     <dt>Impact</dt>
                     <dd>{situation.impact ?? <NotEstablished />}</dd>
                 </div>
-                <div>
+                <div className="fact">
                     <dt>Mitigation</dt>
                     <dd>{situation.mitigationStatus ?? <NotEstablished />}</dd>
                 </div>
+                <div className="fact fact-root">
+                    <dt>Root cause</dt>
+                    <dd>
+                        <Claim
+                            evidenceKey="root-cause"
+                            evidence={rootCause.evidence}
+                            {...selection}
+                        >
+                            <span className="claim-meta">
+                                <span className={`status status-root-${rootCause.status}`}>
+                                    {ROOT_CAUSE_LABELS[rootCause.status]}
+                                </span>
+                            </span>
+                            <span className="claim-text">
+                                {rootCause.statement ?? "Not established on the call yet."}
+                            </span>
+                            <Quote text={rootCause.quote} />
+                        </Claim>
+                    </dd>
+                </div>
             </dl>
-
-            <h3>Root cause</h3>
-            <Claim evidenceKey="root-cause" evidence={rootCause.evidence} {...selection}>
-                <span className={`status status-root-${rootCause.status}`}>
-                    {ROOT_CAUSE_LABELS[rootCause.status]}
-                </span>
-                <span className="claim-text">
-                    {rootCause.statement ?? "Not established on the call yet."}
-                </span>
-                <Quote text={rootCause.quote} />
-            </Claim>
 
             <h3>Open questions</h3>
             {situation.openQuestions.length === 0 ? (

@@ -21,6 +21,8 @@ export function IncidentPage() {
 function IncidentWorkspace({ id }: { id: string }) {
     const { snapshot, error, stream } = useIncident(id);
     const [selectedKey, setSelectedKey] = useState<EvidenceKey | null>(null);
+    // Which column a phone shows. Wider screens show all three and ignore it.
+    const [column, setColumn] = useState<Column>("timeline");
 
     if (snapshot === null) {
         return (
@@ -41,8 +43,12 @@ function IncidentWorkspace({ id }: { id: string }) {
     }
 
     // Clicking the selected claim again clears the highlight.
+    // On a phone the transcript is a separate view, so selecting a claim
+    // switches to it; otherwise the highlight would happen off screen.
     function toggleEvidence(key: EvidenceKey) {
-        setSelectedKey((current) => (current === key ? null : key));
+        const selecting = selectedKey !== key;
+        setSelectedKey(selecting ? key : null);
+        if (selecting && window.matchMedia(SINGLE_COLUMN_QUERY).matches) setColumn("transcript");
     }
 
     const target = selectedKey ? findEvidence(snapshot, selectedKey) : null;
@@ -52,40 +58,81 @@ function IncidentWorkspace({ id }: { id: string }) {
 
     return (
         <div className="workspace">
-            <Notices snapshot={snapshot} stream={stream} />
-            <IncidentHeader snapshot={snapshot} />
+            <div className="stage">
+                <Notices snapshot={snapshot} stream={stream} />
+                <IncidentHeader snapshot={snapshot} />
 
-            <div className="workspace-columns">
-                <div className="column">
-                    <SituationPanel
-                        situation={snapshot.situation}
-                        analysisMode={analysisMode}
-                        {...selection}
-                    />
-                    <ActionsPanel
-                        actions={snapshot.actions}
-                        analysisMode={analysisMode}
-                        {...selection}
-                    />
-                </div>
-                <div className="column">
-                    <TimelinePanel
-                        entries={snapshot.timeline}
-                        analysisMode={analysisMode}
-                        {...selection}
-                    />
-                </div>
-                <div className="column column-transcript">
-                    <TranscriptPanel
-                        utterances={snapshot.utterances}
-                        highlight={highlight}
-                        onClearHighlight={() => setSelectedKey(null)}
-                        emptyMessage={transcriptEmptyMessage(snapshot)}
-                    />
+                <ColumnSwitcher current={column} onChange={setColumn} />
+
+                <div className="workspace-columns" data-column={column}>
+                    <div className="column column-situation" id="column-situation">
+                        <SituationPanel
+                            situation={snapshot.situation}
+                            analysisMode={analysisMode}
+                            {...selection}
+                        />
+                        <ActionsPanel
+                            actions={snapshot.actions}
+                            analysisMode={analysisMode}
+                            {...selection}
+                        />
+                    </div>
+                    <div className="column column-timeline" id="column-timeline">
+                        <TimelinePanel
+                            entries={snapshot.timeline}
+                            analysisMode={analysisMode}
+                            {...selection}
+                        />
+                    </div>
+                    <div className="column column-transcript" id="column-transcript">
+                        <TranscriptPanel
+                            utterances={snapshot.utterances}
+                            highlight={highlight}
+                            onClearHighlight={() => setSelectedKey(null)}
+                            emptyMessage={transcriptEmptyMessage(snapshot)}
+                        />
+                    </div>
                 </div>
             </div>
 
             <ActivityPanel chat={snapshot.chat} activity={snapshot.activity} />
+        </div>
+    );
+}
+
+type Column = "situation" | "timeline" | "transcript";
+
+const COLUMNS: { id: Column; label: string }[] = [
+    { id: "situation", label: "Situation" },
+    { id: "timeline", label: "Timeline" },
+    { id: "transcript", label: "Transcript" },
+];
+
+/** Must match the single-column breakpoint in app.css. */
+const SINGLE_COLUMN_QUERY = "(max-width: 719px)";
+
+/** A segmented control that picks the visible column on a phone; hidden on wider screens. */
+function ColumnSwitcher({
+    current,
+    onChange,
+}: {
+    current: Column;
+    onChange: (column: Column) => void;
+}) {
+    return (
+        <div className="segmented column-switcher" role="group" aria-label="Show column">
+            {COLUMNS.map(({ id, label }) => (
+                <button
+                    key={id}
+                    type="button"
+                    className="segment"
+                    aria-pressed={current === id}
+                    aria-controls={`column-${id}`}
+                    onClick={() => onChange(id)}
+                >
+                    <span>{label}</span>
+                </button>
+            ))}
         </div>
     );
 }

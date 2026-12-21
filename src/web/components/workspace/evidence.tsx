@@ -40,6 +40,8 @@ interface ClaimProps extends EvidenceSelectionProps {
     evidenceKey: EvidenceKey;
     evidence: string[];
     className?: string;
+    /** Shown on the same line as the evidence refs, e.g. who said it. */
+    footer?: ReactNode;
     children: ReactNode;
 }
 
@@ -54,10 +56,16 @@ export function Claim({
     selectedKey,
     onSelect,
     className = "",
+    footer,
     children,
 }: ClaimProps) {
     if (evidence.length === 0) {
-        return <div className={`claim ${className}`}>{children}</div>;
+        return (
+            <div className={`claim ${className}`}>
+                {children}
+                {footer && <span className="evidence-refs">{footer}</span>}
+            </div>
+        );
     }
     const selected = selectedKey === evidenceKey;
     return (
@@ -69,7 +77,13 @@ export function Claim({
         >
             {children}
             <span className="evidence-refs">
-                {selected ? "Showing evidence" : "Evidence"} {evidence.join(", ")}
+                {footer}
+                <span className="evidence-label">{selected ? "Showing evidence" : "Evidence"}</span>
+                {evidence.map((id) => (
+                    <span key={id} className="ref-chip">
+                        {id}
+                    </span>
+                ))}
             </span>
         </button>
     );

@@ -1,0 +1,392 @@
+/**
+ * Behavioral check of the dashboard in a real browser.
+ *
+ *   npm run ui:check
+ *
+ * Needs the dev server running (npm run dev) and Google Chrome installed.
+ *   UI_URL       dashboard address, default http://localhost:5173
+ *   CHROME_PATH  Chrome binary, default the macOS install location
+ *   UI_SPEED     simulation speed (1-100), default 25
+ *
+ * It runs the simulated incident end to end and exercises every interaction
+ * the dashboard adds on top of the data: evidence selection, the replaced
+ * entries disclosure, chat/activity tabs, Jump to latest, the auto catch-up
+ * switch, postmortem regeneration, the postmortem page, theme persistence,
+ * the severity control and the phone column switcher. Any console error or
+ * /api response of 400 or above fails the run. The incident it creates is
+ * deleted through the UI at the end (or through the API if a step failed).
+ */
+import { chromium, type Browser, type Page, type Response } from "playwright-core";
+
+const BASE_URL = (process.env.UI_URL ?? "http://localhost:5173").replace(/\/$/, "");
+const CHROME_PATH =
+    process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const SPEED = Number(process.env.UI_SPEED ?? 25);
+
+interface StepResult {
+    name: string;
+    ok: boolean;
+    note?: string;
+}
+
+const results: StepResult[] = [];
+const problems: string[] = [];
+
+async function step(name: string, run: () => Promise<string | void>): Promise<boolean> {
+    try {
+        const note = await run();
+        results.push({ name, ok: true, note: note || undefined });
+        return true;
+    } catch (error) {
+        const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
+        results.push({ name, ok: false, note: message });
+        return false;
+    }
+}
+
+function assert(condition: unknown, message: string): asserts condition {
+    if (!condition) throw new Error(message);
+}
+
+/** Fails the run on console errors, uncaught exceptions and failing API calls. */
+function watch(page: Page, label: string) {
+    page.on("console", (message) => {
+        if (message.type() === "error")
+            problems.push(`[${label}] console error: ${message.text()}`);
+    });
+    page.on("pageerror", (error) => problems.push(`[${label}] page error: ${error.message}`));
+    page.on("response", (response: Response) => {
+        const url = new URL(response.url());
+        if (url.pathname.startsWith("/api/") && response.status() >= 400) {
+            problems.push(
+                `[${label}] ${response.request().method()} ${url.pathname} -> ${response.status()}`,
+            );
+        }
+    });
+}
+
+async function main() {
+    let browser: Browser | undefined;
+    let incidentId: string | null = null;
+    let deleted = false;
+
+    try {
+        browser = await chromium.launch({ executablePath: CHROME_PATH, headless: true });
+        const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+        const page = await context.newPage();
+        watch(page, "desktop");
+
+        await page.goto(`${BASE_URL}/`);
+        await page.getByRole("heading", { name: "A live scribe for incident response." }).waitFor();
+
+        await step("severity control keeps and resets to Not set (no submit)", async () => {
+            const control = page.getByTestId("severity-control");
+            const checked = () =>
+                control
+                    .locator("input:checked")
+                    .evaluate((input) => (input as HTMLInputElement).value);
+            assert((await checked()) === "", "Not set is not the default");
+            if (await page.locator(".new-incident fieldset:disabled").first().isVisible()) {
+                return "form disabled (live capture off); default verified only";
+            }
+            await control.getByRole("radio", { name: "SEV2", exact: true }).click();
+            assert((await checked()) === "SEV2", "SEV2 did not become selected");
+            await control.getByRole("radio", { name: "Not set", exact: true }).click();
+            assert((await checked()) === "", "could not return to Not set");
+        });
+
+        await step("theme toggle cycles and persists across reload", async () => {
+            const toggle = page.locator(".theme-toggle");
+            const theme = () =>
+                page.evaluate(() => document.documentElement.dataset.theme ?? "system");
+            const start = await theme();
+            // Cycle to dark wherever we started: system -> light -> dark.
+            for (let i = 0; i < 3 && (await theme()) !== "dark"; i++) await toggle.click();
+            assert((await theme()) === "dark", `expected dark, got ${await theme()}`);
+            await page.reload();
+            await page
+                .getByRole("heading", { name: "A live scribe for incident response." })
+                .waitFor();
+            assert((await theme()) === "dark", "dark theme was not kept after reload");
+            const background = await page.evaluate(
+                () => getComputedStyle(document.body).backgroundColor,
+            );
+            assert(background === "rgb(11, 18, 32)", `dark canvas not applied (${background})`);
+            await toggle.click(); // dark -> system
+            await page.reload();
+            await page
+                .getByRole("heading", { name: "A live scribe for incident response." })
+                .waitFor();
+            assert((await theme()) === "system", "system theme was not restored");
+            return `started at ${start}`;
+        });
+
+        const started = await step("start the simulated incident from the home page", async () => {
+            // The UI button posts {}; the speed is raised here so the run is quick.
+            await page.route("**/api/replay", (route) =>
+                route.continue({ postData: JSON.stringify({ speed: SPEED }) }),
+            );
+            await page.getByRole("button", { name: "Run simulated incident" }).click();
+            await page.waitForURL(/\/incidents\/[^/]+$/);
+            incidentId = decodeURIComponent(new URL(page.url()).pathname.split("/").pop() ?? "");
+            await page.locator(".sim-banner").waitFor();
+            return incidentId;
+        });
+
+        if (started && incidentId) {
+            await step("simulation runs to completion", async () => {
+                await page
+                    .getByTestId("capture-chip")
+                    .filter({ hasText: "Capture complete" })
+                    .waitFor({ timeout: 180_000 });
+                await page.locator(".postmortem-link").waitFor({ timeout: 60_000 });
+                const lines = await page.locator(".utterance").count();
+                const entries = await page.locator(".rail-item").count();
+                assert(lines > 0 && entries > 0, "no transcript or timeline rendered");
+                return `${lines} transcript lines, ${entries} timeline entries`;
+            });
+
+            await step("evidence select and clear", async () => {
+                const claim = page.locator(".rail .claim-linked").first();
+                await claim.click();
+                assert((await claim.getAttribute("aria-pressed")) === "true", "claim not pressed");
+                await page.locator(".evidence-bar").waitFor();
+                const cited = await page.locator(".utterance.is-evidence").count();
+                assert(cited > 0, "no transcript line highlighted");
+                await page.locator(".evidence-bar").getByRole("button", { name: "Clear" }).click();
+                await page.locator(".evidence-bar").waitFor({ state: "detached" });
+                assert(
+                    (await page.locator(".utterance.is-evidence").count()) === 0,
+                    "highlight stayed",
+                );
+                assert(
+                    (await claim.getAttribute("aria-pressed")) === "false",
+                    "claim still pressed",
+                );
+                return `${cited} line(s) highlighted`;
+            });
+
+            await step("replaced entries disclosure", async () => {
+                // The recorded scenario rarely revises an entry, so when this run has
+                // none, a second page marks one entry replaced in the snapshot it
+                // receives (nothing changes on the server).
+                let target = page;
+                let note: string | undefined;
+                if ((await page.locator("details.replaced").count()) === 0) {
+                    target = await browser!.newPage({ viewport: { width: 1280, height: 720 } });
+                    watch(target, "fixture");
+                    await target.route(/\/api\/incidents\/[^/]+$/, async (route) => {
+                        const response = await route.fetch();
+                        const snapshot = (await response.json()) as {
+                            timeline: { id: string; supersededBy: string | null }[];
+                        };
+                        const [first, second] = snapshot.timeline;
+                        if (first && second) first.supersededBy = second.id;
+                        await route.fulfill({ response, json: snapshot });
+                    });
+                    await target.goto(`${BASE_URL}/incidents/${encodeURIComponent(incidentId!)}`);
+                    note = "no replaced entries in this run; checked with a snapshot fixture";
+                }
+                const disclosure = target.locator("details.replaced");
+                await disclosure.waitFor();
+                assert(
+                    (await disclosure.locator("summary").textContent())?.includes(
+                        "1 replaced entry",
+                    ),
+                    "summary does not count the replaced entry",
+                );
+                await disclosure.locator("summary").click();
+                assert(
+                    await disclosure.evaluate((d) => (d as HTMLDetailsElement).open),
+                    "did not open",
+                );
+                const inside = disclosure.locator(".rail-item.is-replaced");
+                assert((await inside.count()) > 0, "no entries inside");
+                assert(
+                    (await inside.first().textContent())?.includes("Replaced by"),
+                    "replaced entry does not say what replaced it",
+                );
+                if (target !== page) await target.close();
+                return note;
+            });
+
+            await step("chat and activity tabs", async () => {
+                const chatTab = page.getByRole("tab", { name: /Meeting chat/ });
+                const activityTab = page.getByRole("tab", { name: /Activity/ });
+                assert(
+                    (await chatTab.getAttribute("aria-selected")) === "true",
+                    "chat not default",
+                );
+                await activityTab.click();
+                assert(
+                    (await activityTab.getAttribute("aria-selected")) === "true",
+                    "activity not selected",
+                );
+                assert(
+                    await page.locator("#tabpanel-activity").isVisible(),
+                    "activity panel hidden",
+                );
+                assert(
+                    !(await page.locator("#tabpanel-chat").isVisible()),
+                    "chat panel still shown",
+                );
+                await activityTab.press("ArrowRight");
+                assert(
+                    (await chatTab.getAttribute("aria-selected")) === "true",
+                    "arrow key did not move",
+                );
+            });
+
+            await step("jump to latest", async () => {
+                const list = page.locator("ol.transcript");
+                const scrollable = await list.evaluate(
+                    (el) => el.scrollHeight > el.clientHeight + 48,
+                );
+                if (!scrollable) return "transcript fits without scrolling at this size";
+                await list.evaluate((el) => {
+                    el.scrollTop = 0;
+                    el.dispatchEvent(new Event("scroll"));
+                });
+                const jump = page.getByRole("button", { name: "Jump to latest" });
+                await jump.waitFor();
+                await jump.click();
+                await jump.waitFor({ state: "detached" });
+                const atBottom = await list.evaluate(
+                    (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 48,
+                );
+                assert(atBottom, "transcript did not return to the newest line");
+            });
+
+            await step("auto catch-up switch", async () => {
+                const input = page.getByTestId("auto-catchup");
+                const before = await input.isChecked();
+                const toggle = async (expected: boolean) => {
+                    const patched = page.waitForResponse(
+                        (r) =>
+                            r.request().method() === "PATCH" && r.url().includes("/api/incidents/"),
+                    );
+                    await page.locator(".switch", { has: input }).click();
+                    assert((await patched).ok(), "PATCH failed");
+                    await page.waitForFunction(
+                        (value) =>
+                            (
+                                document.querySelector(
+                                    '[data-testid="auto-catchup"]',
+                                ) as HTMLInputElement
+                            )?.checked === value,
+                        expected,
+                    );
+                };
+                await toggle(!before);
+                await toggle(before);
+                return `turned ${before ? "off" : "on"} and back`;
+            });
+
+            await step("regenerate the postmortem", async () => {
+                const link = page.locator(".postmortem-link");
+                const revision = Number(/(\d+)/.exec((await link.textContent()) ?? "")?.[1]);
+                const posted = page.waitForResponse(
+                    (r) => r.request().method() === "POST" && r.url().endsWith("/postmortem"),
+                );
+                await page.getByRole("button", { name: "Regenerate" }).click();
+                assert((await posted).ok(), "regenerate request failed");
+                await page
+                    .locator(".postmortem-link", { hasText: `Draft revision ${revision + 1}` })
+                    .waitFor({ timeout: 30_000 });
+                return `revision ${revision} -> ${revision + 1}`;
+            });
+
+            await step("postmortem page", async () => {
+                await page.locator(".postmortem-link").click();
+                await page.waitForURL(/\/postmortem$/);
+                await page.locator(".doc-sheet .markdown h1").waitFor();
+                assert(await page.locator(".doc-toolbar").isVisible(), "toolbar missing");
+                await page.mouse.wheel(0, 1500);
+                const top = await page
+                    .locator(".doc-toolbar")
+                    .evaluate((el) => el.getBoundingClientRect().top);
+                assert(top >= 0 && top < 120, `toolbar is not sticky (top ${top})`);
+                await page.locator(".back-link").click();
+                await page.waitForURL(/\/incidents\/[^/]+$/);
+                await page.locator(".status-strip").waitFor();
+            });
+
+            await step("phone column switcher at 390x844", async () => {
+                const phone = await browser!.newPage({ viewport: { width: 390, height: 844 } });
+                watch(phone, "phone");
+                await phone.goto(`${BASE_URL}/incidents/${encodeURIComponent(incidentId!)}`);
+                const switcher = phone.locator(".column-switcher");
+                await switcher.waitFor();
+                for (const name of ["Situation", "Transcript", "Timeline"]) {
+                    await switcher.getByRole("button", { name }).click();
+                    const id = `#column-${name.toLowerCase()}`;
+                    assert(await phone.locator(id).isVisible(), `${name} column not shown`);
+                    const shown = await phone
+                        .locator(".workspace-columns > .column:visible")
+                        .count();
+                    assert(shown === 1, `${shown} columns visible instead of 1`);
+                }
+                const overflow = await phone.evaluate(
+                    () => document.documentElement.scrollWidth - window.innerWidth,
+                );
+                assert(overflow <= 0, `page scrolls sideways by ${overflow}px`);
+                await phone.close();
+            });
+
+            deleted = await step("delete the incident (with confirm)", async () => {
+                await page.getByRole("button", { name: "Delete incident" }).click();
+                await page.getByRole("button", { name: "Delete permanently" }).click();
+                await page.waitForURL(`${BASE_URL}/`);
+                const list = await page.request.get(`${BASE_URL}/api/incidents`);
+                const ids = ((await list.json()) as { id: string }[]).map(
+                    (incident) => incident.id,
+                );
+                assert(!ids.includes(incidentId!), "incident still listed");
+            });
+        }
+
+        await context.close();
+    } finally {
+        if (incidentId && !deleted && browser) {
+            // A step failed before the UI delete; remove the incident directly.
+            const cleanup = await browser.newContext();
+            await cleanup.request
+                .delete(`${BASE_URL}/api/incidents/${encodeURIComponent(incidentId)}`, {
+                    headers: { "Content-Type": "application/json" },
+                    data: {},
+                })
+                .catch(() => undefined);
+            await cleanup.close();
+        }
+        await browser?.close();
+    }
+
+    if (problems.length > 0) {
+        results.push({
+            name: "no console errors or failing /api responses",
+            ok: false,
+            note: problems.join("; "),
+        });
+    } else {
+        results.push({ name: "no console errors or failing /api responses", ok: true });
+    }
+
+    const failed = results.filter((result) => !result.ok);
+    console.log("\nui:check");
+    for (const result of results) {
+        console.log(
+            `  ${result.ok ? "PASS" : "FAIL"}  ${result.name}${result.note ? ` — ${result.note}` : ""}`,
+        );
+    }
+    console.log(
+        failed.length === 0
+            ? `\nAll ${results.length} checks passed.`
+            : `\n${failed.length} of ${results.length} checks failed.`,
+    );
+    process.exitCode = failed.length === 0 ? 0 : 1;
+}
+
+main().catch((error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+});

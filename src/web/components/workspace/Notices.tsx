@@ -1,6 +1,7 @@
 import type { IncidentSnapshot } from "../../../shared/api";
 import type { StreamStatus } from "../../data/useIncident";
 import { pluralize } from "../../lib/format";
+import { Icon } from "../Icon";
 
 /**
  * Conditions that change how everything else on the page should be read.
@@ -22,41 +23,64 @@ export function Notices({
     const inCall = incident.state === "recording" || incident.state === "in_call";
     const lagging = behind > 3 || (behind > 0 && !inCall);
 
+    const simulated = incident.mode === "replay";
+    const transcriptOnly = incident.analysisMode === "none";
+    const interrupted = stream === "reconnecting" || stream === "closed";
+    const catchingUp = !transcriptOnly && lagging;
+    if (!simulated && !transcriptOnly && !interrupted && !catchingUp && !analysis.error) {
+        return null;
+    }
+
     return (
         <div className="notices">
-            {incident.mode === "replay" && (
-                <p className="banner banner-simulation">
-                    Simulation — not a live Recall connection. No chat messages are sent.
+            {simulated && (
+                <p className="sim-banner">
+                    <span className="sim-pill">SIMULATION</span>
+                    <span>
+                        Not a live Recall connection. Nothing is sent to the meeting or anywhere
+                        else.
+                    </span>
                 </p>
             )}
 
-            {incident.analysisMode === "none" && (
-                <p className="banner banner-info">
-                    Transcript only. No model key is configured, so the timeline, situation and
-                    actions are not generated, and catch-up messages and postmortem drafts are
-                    disabled. The transcript below is still captured in full.
+            {transcriptOnly && (
+                <p className="alert alert-info">
+                    <Icon name="info" />
+                    <span>
+                        Transcript only. No model key is configured, so the timeline, situation and
+                        actions are not generated, and catch-up messages and postmortem drafts are
+                        disabled. The transcript below is still captured in full.
+                    </span>
                 </p>
             )}
 
             {stream === "reconnecting" && (
-                <p className="notice notice-warn" role="status">
-                    Live updates interrupted. Reconnecting, then reloading the latest state…
+                <p className="alert alert-warn" role="status">
+                    <Icon name="alert" />
+                    <span>
+                        Live updates interrupted. Reconnecting, then reloading the latest state…
+                    </span>
                 </p>
             )}
             {stream === "closed" && (
-                <p className="notice notice-warn" role="status">
-                    Live updates stopped. Trying to reconnect…
+                <p className="alert alert-warn" role="status">
+                    <Icon name="alert" />
+                    <span>Live updates stopped. Trying to reconnect…</span>
                 </p>
             )}
 
-            {incident.analysisMode !== "none" && lagging && (
-                <p className="notice notice-info" role="status">
-                    Analysis is catching up: {pluralize(behind, "utterance")} not analyzed yet.
+            {catchingUp && (
+                <p className="alert alert-info" role="status">
+                    <Icon name="info" />
+                    <span>
+                        Analysis is catching up: {pluralize(behind, "utterance")} not analyzed yet.
+                    </span>
                 </p>
             )}
             {analysis.error && (
-                <p className="notice notice-error" role="alert">
-                    Analysis error: {analysis.error}
+                <p className="alert alert-error" role="alert">
+                    <Icon name="error" />
+                    <span>Analysis error: {analysis.error}</span>
                 </p>
             )}
         </div>
