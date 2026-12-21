@@ -12,7 +12,7 @@
  * the dashboard adds on top of the data: evidence selection, the replaced
  * entries disclosure, chat/activity tabs, Jump to latest, the auto catch-up
  * switch, postmortem regeneration, the postmortem page, theme persistence,
- * the severity control and the phone column switcher. Any console error or
+ * the severity control, the diagnostics pages and the phone column switcher. Any console error or
  * /api response of 400 or above fails the run. The incident it creates is
  * deleted through the UI at the end (or through the API if a step failed).
  */
@@ -309,6 +309,36 @@ async function main() {
                 await page.locator(".back-link").click();
                 await page.waitForURL(/\/incidents\/[^/]+$/);
                 await page.locator(".status-strip").waitFor();
+            });
+
+            await step("diagnostics tab and global page", async () => {
+                await page
+                    .locator(".status-strip")
+                    .getByRole("link", { name: "Diagnostics" })
+                    .click();
+                await page.waitForURL(/\/diagnostics$/);
+                // Replay feeds ingest directly, so there are no webhooks to trace.
+                const empty = page.getByTestId("trace-empty");
+                await empty.waitFor();
+                assert(
+                    (await empty.textContent())?.includes("simulated incident"),
+                    "trace empty state does not explain replay",
+                );
+                const rows = await page.getByTestId("model-calls").locator("tbody tr").count();
+                assert(rows > 0, "no model calls rendered");
+                const latency = (await page.getByTestId("model-call-latency").textContent()) ?? "";
+                assert(/p50 .* p95 /.test(latency), `no p50/p95 (${latency})`);
+                assert(
+                    (await page.getByTestId("create-bot-curl").count()) === 0,
+                    "replay should have no Create Bot command",
+                );
+                await page.locator(".nav").getByRole("link", { name: "Diagnostics" }).click();
+                await page.waitForURL(`${BASE_URL}/diagnostics`);
+                await page.getByRole("heading", { name: "Diagnostics", level: 1 }).waitFor();
+                await page.getByRole("heading", { name: "Model calls" }).waitFor();
+                await page.goto(`${BASE_URL}/incidents/${encodeURIComponent(incidentId!)}`);
+                await page.locator(".status-strip").waitFor();
+                return `${rows} model call(s)`;
             });
 
             await step("phone column switcher at 390x844", async () => {

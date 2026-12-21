@@ -2,12 +2,20 @@ import { z } from "zod";
 import {
     ApiErrorSchema,
     CapabilitiesSchema,
+    EventTraceSchema,
+    GlobalDiagnosticsSchema,
+    IncidentDiagnosticsSchema,
     IncidentSnapshotSchema,
+    WebhookPayloadSchema,
     type Capabilities,
+    type EventTrace,
+    type GlobalDiagnostics,
+    type IncidentDiagnostics,
     type CreateIncidentRequest,
     type IncidentSnapshot,
     type StartReplayRequest,
     type UpdateIncidentRequest,
+    type WebhookPayload,
 } from "../../shared/api";
 import {
     ChatMessageSchema,
@@ -150,4 +158,47 @@ export function regeneratePostmortem(id: string): Promise<Postmortem> {
 
 export function deleteIncident(id: string): Promise<void> {
     return request("DELETE", incidentPath(id), null);
+}
+
+// Diagnostics (local developer tool; payloads come back redacted unless revealed)
+
+export function getGlobalDiagnostics(signal?: AbortSignal): Promise<GlobalDiagnostics> {
+    return request("GET", "/api/diagnostics", GlobalDiagnosticsSchema, undefined, signal);
+}
+
+export function getIncidentDiagnostics(
+    id: string,
+    signal?: AbortSignal,
+): Promise<IncidentDiagnostics> {
+    return request(
+        "GET",
+        `${incidentPath(id)}/diagnostics`,
+        IncidentDiagnosticsSchema,
+        undefined,
+        signal,
+    );
+}
+
+function webhookPath(webhookId: string): string {
+    return `/api/webhook-events/${encodeURIComponent(webhookId)}`;
+}
+
+export function getEventTrace(webhookId: string, signal?: AbortSignal): Promise<EventTrace> {
+    return request("GET", `${webhookPath(webhookId)}/trace`, EventTraceSchema, undefined, signal);
+}
+
+/** Redacted unless `reveal` is true, which returns this one event's raw body. */
+export function getWebhookPayload(
+    webhookId: string,
+    reveal: boolean,
+    signal?: AbortSignal,
+): Promise<WebhookPayload> {
+    const query = reveal ? "?reveal=1" : "";
+    return request(
+        "GET",
+        `${webhookPath(webhookId)}/payload${query}`,
+        WebhookPayloadSchema,
+        undefined,
+        signal,
+    );
 }
