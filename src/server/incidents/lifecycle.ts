@@ -308,6 +308,11 @@ export interface LifecycleDeps extends StatusDeps {
     /** Analysis mode recorded on new live incidents. */
     analysisMode: AnalysisMode;
     unmatched: UnmatchedEvents;
+    /**
+     * Which external outputs are configured. An opt-in for one that is not is
+     * stored as off, so the incident never claims to post somewhere it cannot.
+     */
+    outputsConfigured?: { slack: boolean; discord: boolean };
 }
 
 /** Incident states during which a bot may be in the meeting. */
@@ -336,6 +341,10 @@ export class BotLifecycle {
             mode: "live",
             autoCatchup: request.autoCatchup ?? true,
             analysisMode: this.deps.analysisMode,
+            outputs: {
+                slack: (request.postToSlack ?? false) && !!this.deps.outputsConfigured?.slack,
+                discord: (request.postToDiscord ?? false) && !!this.deps.outputsConfigured?.discord,
+            },
             retention: request.zeroDataRetention ? "none" : "timed_24h",
         });
         return this.start(incident.id);

@@ -69,6 +69,7 @@ describe("Finalizer with a model that keeps failing", () => {
             {
                 complete: false,
                 incompleteReason: expect.stringContaining("Analysis had not finished"),
+                startedFromRevision: null,
             },
         ]);
         // Two attempts per batch, every 30 s at most, over the 90 s wait.
@@ -121,5 +122,142 @@ describe("Finalizer postmortem generations", () => {
             revision: 2,
             analysisRevision: 1,
         });
+    });
+});
+
+describe("Finalizer and a person's edits", () => {
+    /** A model whose narrative call can be held open, to edit mid-generation. */
+    function setup() {
+        let held: ReturnType<typeof gate> | null = null;
+        const provider = new BrokenProvider();
+        let narratives = 0;
+        provider.writePostmortemNarrative = async () => {
+            narratives++;
+            if (held) await held.promise;
+            return { summary: "s", impact: "i" };
+        };
+        const h = createHarness(provider);
+        const drainer = { drain: async () => ({ drained: true }), isRetryPending: () => false };
+        const finalizer = new Finalizer(
+            h.deps,
+            drainer,
+            (incidentId, status) => generatePostmortem(h.deps, incidentId, status),
+            () => 0,
+        );
+        h.store.updateIncident("inc1", { state: "completed" });
+        return {
+            h,
+            finalizer,
+            narratives: () => narratives,
+            hold: () => (held = gate()),
+            release: () => held?.open(),
+        };
+    }
+
+    /** New transcript after the report, analyzed, as the late-data path sees it. */
+    function lateLine(h: Harness, finalizer: Finalizer) {
+        say(h, "Sam", "error rate is climbing again");
+        const status = h.store.getAnalysisStatus("inc1");
+        h.store.commitAnalysis("inc1", {
+            cursorSeq: status.lastSeq,
+            timeline: [],
+            actions: [],
+            situation: null,
+        });
+        finalizer.utteranceAdded("inc1");
+    }
+
+    async function ticks(n = 10) {
+        for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    function history(h: Harness) {
+        return (h.store.postmortems.get("inc1") ?? []).map((p) => [p.revision, p.source]);
+    }
+
+    it("keeps an edit saved while an automatic regeneration is mid-flight", async () => {
+        const t = setup();
+        await t.finalizer.regenerate("inc1"); // revision 1, generated
+
+        t.hold();
+        lateLine(t.h, t.finalizer);
+        await ticks();
+        expect(t.narratives()).toBe(2); // the late-data draft is waiting on the model
+
+        const edit = t.h.store.saveEditedPostmortem("inc1", "# Human edit", 1);
+        expect(edit.saved?.revision).toBe(2);
+        t.release();
+        await ticks();
+
+        // The draft was discarded; the edit is still the latest, flagged as
+        // having newer call data than the version that was edited.
+        expect(history(t.h)).toEqual([
+            [1, "generated"],
+            [2, "edited"],
+        ]);
+        expect(t.h.store.getLatestPostmortem("inc1")).toMatchObject({
+            markdown: "# Human edit",
+            stale: true,
+        });
+    });
+
+    it("refuses an explicit regenerate when an edit lands before it finishes", async () => {
+        const t = setup();
+        await t.finalizer.regenerate("inc1");
+
+        t.hold();
+        const regenerating = t.finalizer.regenerate("inc1");
+        await ticks();
+        t.h.store.saveEditedPostmortem("inc1", "# Human edit", 1);
+        t.release();
+
+        await expect(regenerating).rejects.toMatchObject({ code: "conflict" });
+        expect(t.h.store.getLatestPostmortem("inc1")?.markdown).toBe("# Human edit");
+    });
+
+    it("skips automatic regeneration after an edit and flags newer call data", async () => {
+        const t = setup();
+        await t.finalizer.regenerate("inc1");
+        t.h.store.saveEditedPostmortem("inc1", "# Human edit", 1);
+        const calls = t.narratives();
+
+        // Late transcript after completion.
+        lateLine(t.h, t.finalizer);
+        await ticks();
+        // A restart that finalizes the incident again.
+        t.h.store.updateIncident("inc1", { state: "ending" });
+        const finalizing = t.finalizer.finalize("inc1");
+        await runFor(t.h, 15_000);
+        await finalizing;
+
+        expect(t.narratives()).toBe(calls); // no model call at all
+        expect(t.h.store.activity.map((a) => a.message)).toEqual([
+            expect.stringContaining("Kept the edited postmortem"), // late data
+            expect.stringContaining("Kept the edited postmortem"), // finalize again
+        ]);
+        expect(history(t.h)).toEqual([
+            [1, "generated"],
+            [2, "edited"],
+        ]);
+        expect(t.h.store.getLatestPostmortem("inc1")).toMatchObject({
+            markdown: "# Human edit",
+            stale: true,
+        });
+    });
+
+    it("regenerates as a new draft on request, keeping the edit in history", async () => {
+        const t = setup();
+        await t.finalizer.regenerate("inc1");
+        t.h.store.saveEditedPostmortem("inc1", "# Human edit", 1);
+
+        const draft = await t.finalizer.regenerate("inc1");
+
+        expect(draft).toMatchObject({ revision: 3, source: "generated", stale: false });
+        expect(history(t.h)).toEqual([
+            [1, "generated"],
+            [2, "edited"],
+            [3, "generated"],
+        ]);
+        expect(t.h.store.postmortems.get("inc1")?.[1].markdown).toBe("# Human edit");
     });
 });

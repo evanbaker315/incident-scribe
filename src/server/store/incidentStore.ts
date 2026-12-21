@@ -21,6 +21,7 @@ import type {
     AnalysisCommit,
     AnalysisHead,
     IncidentStore,
+    PostmortemEditResult,
     RebuiltRecord,
 } from "../incidents/ports";
 import type { Db } from "./db";
@@ -44,6 +45,8 @@ export interface NewIncident {
     mode: IncidentMode;
     autoCatchup: boolean;
     analysisMode: AnalysisMode;
+    /** Per-incident opt-in for Slack and Discord posts. Defaults to both off. */
+    outputs?: { slack: boolean; discord: boolean };
     /** Recall-side retention. Defaults to "timed_24h". */
     retention?: IncidentRetention;
 }
@@ -108,8 +111,8 @@ export class SqliteIncidentStore implements IncidentStore {
         this.db
             .prepare(
                 `INSERT INTO incidents (id, title, service, severity, meeting_url, mode, state,
-                    auto_catchup, analysis_mode, retention, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 'created', ?, ?, ?, ?)`,
+                    auto_catchup, analysis_mode, retention, created_at, post_to_slack, post_to_discord)
+                 VALUES (?, ?, ?, ?, ?, ?, 'created', ?, ?, ?, ?, ?, ?)`,
             )
             .run(
                 id,
@@ -122,6 +125,8 @@ export class SqliteIncidentStore implements IncidentStore {
                 input.analysisMode,
                 input.retention ?? "timed_24h",
                 this.isoNow(id),
+                input.outputs?.slack ? 1 : 0,
+                input.outputs?.discord ? 1 : 0,
             );
         return this.requireIncident(id);
     }
@@ -174,6 +179,12 @@ export class SqliteIncidentStore implements IncidentStore {
         const values: unknown[] = [];
         for (const [key, value] of Object.entries(patch)) {
             if (value === undefined) continue;
+            if (key === "outputs") {
+                const outputs = value as NonNullable<Incident["outputs"]>;
+                sets.push("post_to_slack = ?", "post_to_discord = ?");
+                values.push(outputs.slack ? 1 : 0, outputs.discord ? 1 : 0);
+                continue;
+            }
             const column = INCIDENT_COLUMNS[key as keyof typeof INCIDENT_COLUMNS];
             if (!column) throw new Error(`updateIncident: unknown field ${key}`);
             sets.push(`${column} = ?`);
@@ -531,6 +542,8 @@ export class SqliteIncidentStore implements IncidentStore {
                      WHERE id = ?`,
                 )
                 .run(commit.cursorSeq, incidentId);
+
+            if (commit.batch) this.insertAnalysisBatch(incidentId, commit.batch);
         })();
         return this.getAnalysisStatus(incidentId);
     }
@@ -565,8 +578,36 @@ export class SqliteIncidentStore implements IncidentStore {
                 this.db.prepare("DELETE FROM situations WHERE incident_id = ?").run(incidentId);
             }
             // The rebuilt rows have new IDs, so these are inserts.
-            return this.commitAnalysis(incidentId, rebuilt);
+            const updated = this.commitAnalysis(incidentId, rebuilt);
+            for (const batch of rebuilt.batches ?? []) {
+                this.insertAnalysisBatch(incidentId, { kind: "rebuild", ...batch });
+            }
+            return updated;
         })();
+    }
+
+    /** Records a committed batch with the revision it just produced. Runs inside commitAnalysis or replaceAnalysis. */
+    private insertAnalysisBatch(
+        incidentId: string,
+        batch: NonNullable<AnalysisCommit["batch"]>,
+    ): void {
+        this.db
+            .prepare(
+                `INSERT INTO analysis_batches (incident_id, batch, kind, analysis_revision,
+                    utterance_ids, model_call_id, created_at)
+                 SELECT ?, COALESCE(MAX(batch), 0) + 1, ?,
+                    (SELECT analysis_revision FROM incidents WHERE id = ?), ?, ?, ?
+                 FROM analysis_batches WHERE incident_id = ?`,
+            )
+            .run(
+                incidentId,
+                batch.kind,
+                incidentId,
+                JSON.stringify(batch.utteranceIds),
+                batch.modelCallId,
+                this.isoNow(incidentId),
+                incidentId,
+            );
     }
 
     recordAnalysisError(incidentId: string, message: string): AnalysisStatus {
@@ -646,32 +687,49 @@ export class SqliteIncidentStore implements IncidentStore {
     // -----------------------------------------------------------------------
 
     savePostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem {
+        return this.db.transaction(() => this.insertPostmortem(postmortem))();
+    }
+
+    // better-sqlite3 transactions are synchronous, so nothing else can save a
+    // revision between the check and the insert below.
+    savePostmortemUnlessEdited(
+        postmortem: Omit<Postmortem, "revision">,
+        startedFromRevision: number | null,
+    ): Postmortem | null {
         return this.db.transaction(() => {
-            const { next } = this.db
+            const editedSince = this.db
                 .prepare(
-                    "SELECT COALESCE(MAX(revision), 0) + 1 AS next FROM postmortems WHERE incident_id = ?",
+                    `SELECT 1 FROM postmortems
+                     WHERE incident_id = ? AND source = 'edited' AND revision > ? LIMIT 1`,
                 )
-                .get(postmortem.incidentId) as { next: number };
-            this.db
-                .prepare(
-                    `INSERT INTO postmortems (incident_id, revision, markdown, covers_through_seq,
-                        analysis_revision, complete, incomplete_reason, stale, model, generated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                )
-                .run(
-                    postmortem.incidentId,
-                    next,
-                    postmortem.markdown,
-                    postmortem.coversThroughSeq,
-                    postmortem.analysisRevision,
-                    postmortem.complete ? 1 : 0,
-                    postmortem.incompleteReason,
-                    postmortem.stale ? 1 : 0,
-                    postmortem.model,
-                    postmortem.generatedAt,
-                );
-            return this.getLatestPostmortem(postmortem.incidentId) as Postmortem;
+                .get(postmortem.incidentId, startedFromRevision ?? 0);
+            if (editedSince) return null;
+            return this.insertPostmortem({ ...postmortem, source: "generated" });
         })();
+    }
+
+    saveEditedPostmortem(
+        incidentId: string,
+        markdown: string,
+        basedOnRevision: number,
+    ): PostmortemEditResult {
+        return this.db.transaction((): PostmortemEditResult => {
+            const latest = this.getLatestPostmortem(incidentId);
+            if (!latest || latest.revision !== basedOnRevision) return { saved: null, latest };
+            return {
+                saved: this.insertPostmortem(
+                    editedRevision(latest, markdown, this.isoNow(incidentId)),
+                ),
+            };
+        })();
+    }
+
+    /** Every revision, generated and edited, oldest first. */
+    listPostmortems(incidentId: string): Postmortem[] {
+        const rows = this.db
+            .prepare("SELECT * FROM postmortems WHERE incident_id = ? ORDER BY revision")
+            .all(incidentId) as PostmortemRow[];
+        return rows.map(toPostmortem);
     }
 
     getLatestPostmortem(incidentId: string): Postmortem | null {
@@ -690,6 +748,38 @@ export class SqliteIncidentStore implements IncidentStore {
             .prepare("UPDATE postmortems SET stale = 1 WHERE incident_id = ? AND revision = ?")
             .run(incidentId, latest.revision);
         return { ...latest, stale: true };
+    }
+
+    /** Call inside a transaction: the next revision number is read, then used. */
+    private insertPostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem {
+        const { next } = this.db
+            .prepare(
+                "SELECT COALESCE(MAX(revision), 0) + 1 AS next FROM postmortems WHERE incident_id = ?",
+            )
+            .get(postmortem.incidentId) as { next: number };
+        this.db
+            .prepare(
+                `INSERT INTO postmortems (incident_id, revision, markdown, covers_through_seq,
+                    analysis_revision, complete, incomplete_reason, stale, model, generated_at,
+                    source, based_on_revision, edited_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+                postmortem.incidentId,
+                next,
+                postmortem.markdown,
+                postmortem.coversThroughSeq,
+                postmortem.analysisRevision,
+                postmortem.complete ? 1 : 0,
+                postmortem.incompleteReason,
+                postmortem.stale ? 1 : 0,
+                postmortem.model,
+                postmortem.generatedAt,
+                postmortem.source ?? "generated",
+                postmortem.basedOnRevision ?? null,
+                postmortem.editedAt ?? null,
+            );
+        return this.getLatestPostmortem(postmortem.incidentId) as Postmortem;
     }
 
     // -----------------------------------------------------------------------
@@ -803,8 +893,8 @@ export class SqliteIncidentStore implements IncidentStore {
 // Row types and mapping between snake_case columns and the domain types
 // ---------------------------------------------------------------------------
 
-// `outputs` is added with its feature (external outputs); until then it is
-// not stored and reads back as missing.
+// `outputs` spans two columns (post_to_slack, post_to_discord) and is
+// handled in updateIncident.
 const INCIDENT_COLUMNS: Record<keyof Omit<Incident, "id" | "outputs">, string> = {
     title: "title",
     service: "service",
@@ -838,6 +928,8 @@ interface IncidentRow {
     created_at: string;
     recording_started_at: string | null;
     ended_at: string | null;
+    post_to_slack: number;
+    post_to_discord: number;
 }
 
 function toIncident(row: IncidentRow): Incident {
@@ -857,6 +949,7 @@ function toIncident(row: IncidentRow): Incident {
         createdAt: row.created_at,
         recordingStartedAt: row.recording_started_at,
         endedAt: row.ended_at,
+        outputs: { slack: row.post_to_slack === 1, discord: row.post_to_discord === 1 },
     };
 }
 
@@ -890,6 +983,7 @@ function toUtterance(row: UtteranceRow): Utterance {
 interface ParticipantRow {
     incident_id: string;
     id: string;
+    stable_id: string | null;
     name: string;
     is_host: number;
     is_bot: number;
@@ -900,6 +994,7 @@ interface ParticipantRow {
 function toParticipant(row: ParticipantRow): Participant {
     return {
         id: row.id,
+        stableId: row.stable_id,
         incidentId: row.incident_id,
         name: row.name,
         isHost: row.is_host === 1,
@@ -1028,6 +1123,9 @@ interface PostmortemRow {
     stale: number;
     model: string;
     generated_at: string;
+    source: "generated" | "edited";
+    based_on_revision: number | null;
+    edited_at: string | null;
 }
 
 function toPostmortem(row: PostmortemRow): Postmortem {
@@ -1042,6 +1140,29 @@ function toPostmortem(row: PostmortemRow): Postmortem {
         stale: row.stale === 1,
         model: row.model,
         generatedAt: row.generated_at,
+        source: row.source,
+        basedOnRevision: row.based_on_revision,
+        editedAt: row.edited_at,
+    };
+}
+
+/**
+ * A person's edit of `base`. It keeps the base's coverage, completeness and
+ * staleness: the words changed, the call data behind them did not, so
+ * "newer call data is available" stays true across an edit. `model` and
+ * `generatedAt` still describe the draft the edit started from.
+ */
+export function editedRevision(
+    base: Postmortem,
+    markdown: string,
+    editedAt: string,
+): Omit<Postmortem, "revision"> {
+    return {
+        ...base,
+        markdown,
+        source: "edited",
+        basedOnRevision: base.revision,
+        editedAt,
     };
 }
 

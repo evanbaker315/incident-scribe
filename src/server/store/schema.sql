@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS incidents (
     analysis_cursor_seq  INTEGER NOT NULL DEFAULT 0,
     analysis_revision    INTEGER NOT NULL DEFAULT 0,
     analysis_error       TEXT
+    -- Added later by addColumnIfMissing (db.ts), so databases from earlier
+    -- versions keep working:
+    --   post_to_slack, post_to_discord   per-incident opt-in for external outputs
 );
 
 -- Every verified webhook, stored before it is acknowledged.
@@ -49,6 +52,10 @@ CREATE TABLE IF NOT EXISTS webhook_events (
     incident_id  TEXT,                               -- set once matched
     received_at  TEXT NOT NULL,
     processed_at TEXT
+    -- body_expired_at TEXT is added by migrate() in db.ts: set when the body
+    -- was replaced by {"expired":true}. The row itself is never deleted.
+    -- state_change: added by a migration in db.ts. For a lifecycle webhook,
+    -- the incident state change it applied ("joining -> waiting_room").
 );
 CREATE INDEX IF NOT EXISTS webhook_events_by_status ON webhook_events (status, arrival);
 CREATE INDEX IF NOT EXISTS webhook_events_by_bot ON webhook_events (bot_id, status);
@@ -137,6 +144,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 -- Reports are revisions; the latest is the highest revision number.
+-- source ('generated' or 'edited'), based_on_revision and edited_at are added
+-- by migrate() in db.ts, so databases from before editing existed gain them too.
 CREATE TABLE IF NOT EXISTS postmortems (
     incident_id        TEXT NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
     revision           INTEGER NOT NULL,
@@ -163,3 +172,69 @@ CREATE TABLE IF NOT EXISTS activity (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS activity_by_incident ON activity (incident_id, id);
+
+-- ---------------------------------------------------------------------------
+-- Developer diagnostics (src/server/diagnostics). Nothing here holds prompt,
+-- transcript or chat text.
+-- ---------------------------------------------------------------------------
+
+-- One row per model call. incident_id is null for calls that belong to no incident.
+CREATE TABLE IF NOT EXISTS model_calls (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id   TEXT REFERENCES incidents (id) ON DELETE CASCADE,
+    purpose       TEXT NOT NULL,                     -- analyze | narrative | answer | check
+    model         TEXT NOT NULL,
+    started_at    TEXT NOT NULL,
+    duration_ms   REAL NOT NULL,
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    outcome       TEXT NOT NULL,                     -- ok | error | refusal
+    error_class   TEXT                               -- e.g. rate_limited, timeout
+);
+CREATE INDEX IF NOT EXISTS model_calls_by_incident ON model_calls (incident_id, id);
+
+-- Each committed analysis batch: exactly which utterances it covered and the
+-- analysis revision it produced. "rebuild" batches come from re-analyzing the
+-- whole transcript after the call; "live" ones ran during it.
+CREATE TABLE IF NOT EXISTS analysis_batches (
+    incident_id       TEXT NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+    batch             INTEGER NOT NULL,              -- 1, 2, 3... per incident
+    kind              TEXT NOT NULL,                 -- live | rebuild
+    analysis_revision INTEGER NOT NULL,
+    utterance_ids     TEXT NOT NULL,                 -- JSON array, e.g. ["U4","U5"]
+    model_call_id     INTEGER,                       -- model_calls.id of the call that produced it
+    created_at        TEXT NOT NULL,
+    PRIMARY KEY (incident_id, batch)
+);
+
+-- Webhooks refused because the signature did not verify. Only a count: the
+-- request itself is never stored.
+CREATE TABLE IF NOT EXISTS signature_rejections (
+    route       TEXT PRIMARY KEY,                    -- realtime | status
+    count       INTEGER NOT NULL DEFAULT 0,
+    last_at     TEXT
+);
+-- External posts (Slack, Discord). One row per message the app decided to send.
+-- delivery_key is {incidentId}:{target}:{event}:{sourceId}, so a repeated app
+-- event (a retried webhook, a regenerated postmortem) can never queue a second
+-- send. That deduplicates the app's own decisions only: delivery itself is
+-- best-effort, never exactly-once.
+--   pending    being sent, or waiting to retry after a 429 or 5xx
+--   delivered  the destination answered 2xx
+--   failed     the destination refused it, or retries ran out
+--   ambiguous  the request went out but no answer came back, so it may or may
+--              not have been posted. Never retried automatically.
+CREATE TABLE IF NOT EXISTS output_deliveries (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id  TEXT NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+    target       TEXT NOT NULL,                      -- slack | discord
+    event        TEXT NOT NULL,                      -- recording_started | catchup | postmortem
+    delivery_key TEXT NOT NULL UNIQUE,
+    payload      TEXT NOT NULL,                      -- the rendered request body (JSON), resent as is
+    status       TEXT NOT NULL,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    last_error   TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS output_deliveries_by_incident ON output_deliveries (incident_id, id);

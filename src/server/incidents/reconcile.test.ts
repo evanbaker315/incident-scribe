@@ -190,7 +190,7 @@ function setup(options: { retention?: "timed_24h" | "none"; source?: FakeSource 
         analyzer,
         async (incidentId, status) => {
             const saved = await generatePostmortem(h.deps, incidentId, status);
-            generations.push(saved);
+            if (saved) generations.push(saved);
             return saved;
         },
         () => 0,

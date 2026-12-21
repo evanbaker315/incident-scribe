@@ -1,5 +1,6 @@
 import type { ReconciliationSummary } from "../../shared/api";
 import type { Incident, Postmortem } from "../../shared/domain";
+import { LifecycleError } from "./lifecycle";
 import type { WorkflowDeps } from "./ports";
 
 /**
@@ -23,6 +24,13 @@ import type { WorkflowDeps } from "./ports";
  * incomplete with the reason. Anything that arrives later marks the report
  * stale and triggers one regeneration. A reconciliation that recovers lines
  * after a report exists, in any state, triggers at most one regeneration.
+ *
+ * A person's edit is never displaced by a model. Every generation runs in one
+ * per-incident queue (inOrder) and records the revision it started from.
+ * Automatic generations skip an edited postmortem and flag it "newer call
+ * data is available" instead; the save itself is refused if an edit landed
+ * while the draft was being written. Only the dashboard's explicit
+ * "Regenerate as a new draft" writes a generated revision on top of an edit.
  *
  *   ending ──(caught up, or timed out)──▶ finalizing ──▶ completed
  */
@@ -57,11 +65,27 @@ export interface ReconciliationStatus {
     isRunning(incidentId: string): boolean;
 }
 
-/** Writes and stores one postmortem revision; implemented in postmortem.ts. */
+/**
+ * Writes and stores one postmortem revision; implemented in postmortem.ts.
+ * Resolves to null when the draft was discarded because a person saved an
+ * edit after `startedFromRevision`.
+ */
 export type PostmortemGenerator = (
     incidentId: string,
-    status: { complete: boolean; incompleteReason: string | null },
-) => Promise<Postmortem>;
+    status: {
+        complete: boolean;
+        incompleteReason: string | null;
+        startedFromRevision: number | null;
+    },
+) => Promise<Postmortem | null>;
+
+type DraftStatus = Omit<Parameters<PostmortemGenerator>[1], "startedFromRevision">;
+
+/**
+ * automatic  the finalizer, late data, recovery: never replaces an edit
+ * requested  the dashboard's Regenerate: may write on top of an edit
+ */
+type GenerationTrigger = "automatic" | "requested";
 
 export class Finalizer {
     private readonly running = new Set<string>();
@@ -96,27 +120,39 @@ export class Finalizer {
     /**
      * Hook: transcript reconciliation finished. If it recovered lines and a
      * report already exists that does not include them, write one new
-     * revision. Runs in the per-incident queue, after any generation already
-     * under way, whether the incident is ending, finalizing or completed.
+     * revision through the automatic path (never over a person's edit).
+     * Runs in the per-incident queue, after any generation already under
+     * way, whether the incident is ending, finalizing or completed.
      */
     reconciliationFinished(incidentId: string, summary: ReconciliationSummary): void {
         if (summary.recovered === 0) return;
         background("reconciliation", this.afterReconciliation(incidentId));
     }
 
-    /** Dashboard "Regenerate": write a fresh revision from whatever exists now. */
-    regenerate(incidentId: string): Promise<Postmortem> {
-        return this.inOrder(incidentId, () => {
+    /**
+     * Dashboard "Regenerate" (shown as "Regenerate as a new draft" after an
+     * edit): write a fresh revision from whatever exists now. The edit stays
+     * in the history.
+     */
+    async regenerate(incidentId: string): Promise<Postmortem> {
+        const saved = await this.generateInOrder(incidentId, "requested", () => {
             const status = this.deps.store.getAnalysisStatus(incidentId);
             const behind = status.lastSeq - status.cursorSeq;
-            return this.generate(incidentId, {
+            return {
                 complete: behind <= 0,
                 incompleteReason:
                     behind > 0
                         ? `Analysis had not finished: ${behind} utterance(s) were not yet analyzed.`
                         : null,
-            });
+            };
         });
+        if (!saved) {
+            throw new LifecycleError(
+                "conflict",
+                "Someone saved an edit while this draft was being written, so the edit was kept. Regenerate again to replace it.",
+            );
+        }
+        return saved;
     }
 
     /** Forgets everything held for an incident that is finished or deleted. */
@@ -154,12 +190,10 @@ export class Finalizer {
 
             const complete = reasons.length === 0;
             try {
-                await this.inOrder(incidentId, () =>
-                    this.generate(incidentId, {
-                        complete,
-                        incompleteReason: complete ? null : reasons.join(" "),
-                    }),
-                );
+                await this.generateInOrder(incidentId, "automatic", () => ({
+                    complete,
+                    incompleteReason: complete ? null : reasons.join(" "),
+                }));
             } catch (error) {
                 this.reportFailure(
                     incidentId,
@@ -258,6 +292,7 @@ export class Finalizer {
             return; // already written from the reconciled record
         }
         const { drained } = await this.analyzer.drain(incidentId, this.options.maxWaitMs);
+        // The automatic path: an edited postmortem is kept and flagged stale instead.
         await this.regenerateQuietly(incidentId, drained);
         if (store.getIncident(incidentId)?.state === "completed") this.finished(incidentId);
     }
@@ -283,19 +318,72 @@ export class Finalizer {
 
     private async regenerateQuietly(incidentId: string, drained: boolean): Promise<void> {
         try {
-            await this.inOrder(incidentId, () =>
-                this.generate(incidentId, {
-                    complete: drained,
-                    incompleteReason: drained
-                        ? null
-                        : "Analysis had not caught up with late transcript.",
-                }),
-            );
+            await this.generateInOrder(incidentId, "automatic", () => ({
+                complete: drained,
+                incompleteReason: drained
+                    ? null
+                    : "Analysis had not caught up with late transcript.",
+            }));
         } catch (error) {
             this.reportFailure(
                 incidentId,
                 `Postmortem regeneration failed: ${errorMessage(error)}`,
             );
+        }
+    }
+
+    /**
+     * Every postmortem generation goes through here, in the per-incident
+     * queue. It records the latest revision as the one the draft started
+     * from; the store refuses the save if a person edits after that.
+     */
+    private generateInOrder(
+        incidentId: string,
+        trigger: GenerationTrigger,
+        status: () => DraftStatus,
+    ): Promise<Postmortem | null> {
+        return this.inOrder(incidentId, async () => {
+            const latest = this.deps.store.getLatestPostmortem(incidentId);
+            if (trigger === "automatic" && latest?.source === "edited") {
+                this.keepEdit(incidentId);
+                return null;
+            }
+            const saved = await this.generate(incidentId, {
+                ...status(),
+                startedFromRevision: latest?.revision ?? null,
+            });
+            if (!saved && trigger === "automatic") this.keepEdit(incidentId);
+            return saved;
+        });
+    }
+
+    /**
+     * An automatic draft was not written because a person edited the
+     * postmortem. Say so in the activity list, and if the call data has moved
+     * on since the version they edited, mark it stale, which the dashboard
+     * shows as "Newer call data is available" next to "Regenerate as a new
+     * draft".
+     */
+    private keepEdit(incidentId: string): void {
+        const { store, bus } = this.deps;
+        const latest = store.getLatestPostmortem(incidentId);
+        if (!latest || !store.getIncident(incidentId)) return;
+        const item = store.addActivity({
+            incidentId,
+            level: "info",
+            source: "system",
+            message:
+                "Kept the edited postmortem instead of writing a new draft. Use Regenerate as a new draft to include newer call data.",
+        });
+        bus.publish(incidentId, { type: "activity", item });
+
+        const analysis = store.getAnalysisStatus(incidentId);
+        const moved =
+            analysis.lastSeq !== latest.coversThroughSeq ||
+            analysis.revision !== latest.analysisRevision;
+        if (moved && !latest.stale) {
+            const stale = store.markPostmortemStale(incidentId);
+            if (stale) bus.publish(incidentId, { type: "postmortem", postmortem: stale });
         }
     }
 

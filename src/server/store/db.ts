@@ -26,8 +26,19 @@ export function openDatabase(filename: string): Db {
     return db;
 }
 
-/** Columns added after the first release. Each runs once; a newer database is left as it is. */
+/** Columns added after the first release, for databases created before them. Each runs once. */
 function migrate(db: Db): void {
+    // When a stored webhook body was replaced by {"expired":true} (payloadExpiry.ts).
+    addColumnIfMissing(db, "webhook_events", "body_expired_at", "TEXT");
+    // Diagnostics: the incident state change a lifecycle webhook applied.
+    addColumnIfMissing(db, "webhook_events", "state_change", "TEXT");
+    // Editable postmortem: who wrote each revision, and which one an edit started from.
+    addColumnIfMissing(db, "postmortems", "source", "TEXT NOT NULL DEFAULT 'generated'");
+    addColumnIfMissing(db, "postmortems", "based_on_revision", "INTEGER");
+    addColumnIfMissing(db, "postmortems", "edited_at", "TEXT");
+    // Per-incident opt-in for Slack and Discord posts (off for older incidents).
+    addColumnIfMissing(db, "incidents", "post_to_slack", "INTEGER NOT NULL DEFAULT 0");
+    addColumnIfMissing(db, "incidents", "post_to_discord", "INTEGER NOT NULL DEFAULT 0");
     // Recall-side retention chosen for the incident's bot. Incidents created
     // before this column existed used the 24-hour default.
     addColumnIfMissing(db, "incidents", "retention", "TEXT NOT NULL DEFAULT 'timed_24h'");

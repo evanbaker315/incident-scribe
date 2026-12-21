@@ -2,6 +2,7 @@ import { isoNow } from "../lib/clock";
 import type { IncidentBus } from "../lib/bus";
 import type { RecallInbound } from "../recall/normalize";
 import type { ParticipantInput, SqliteIncidentStore } from "../store/incidentStore";
+import type { CaptionService } from "./captions";
 import { applyBotStatus, recordActivity } from "./lifecycle";
 import type { RuntimeRegistry, WorkflowHooks } from "./ports";
 
@@ -20,6 +21,8 @@ export interface IngestDeps {
     bus: IncidentBus;
     hooks: WorkflowHooks;
     runtimes: RuntimeRegistry;
+    /** Live captions from partial transcripts. In memory only. */
+    captions: Pick<CaptionService, "partial" | "finalized">;
     /** BOT_NAME. Participants with this name are marked as bots. */
     botName: string;
 }
@@ -61,10 +64,16 @@ export class Ingest {
         sourceId: string,
     ): void {
         // Partial transcripts are provisional text that a later final event
-        // replaces. They never become utterances and never reach analysis.
-        // (This app does not subscribe to them; this guards against a bot
-        // configured with transcript.partial_data anyway.)
-        if (!event.final || event.text === "") return;
+        // replaces. They are shown as live captions and nothing else: they
+        // never become utterances and never reach analysis.
+        if (!event.final) {
+            this.deps.captions.partial(incidentId, event);
+            return;
+        }
+        if (event.text === "") {
+            this.deps.captions.finalized(incidentId, event);
+            return;
+        }
 
         const { value: utterance, changed } = this.deps.store.addUtterance(incidentId, {
             sourceId,
@@ -78,6 +87,9 @@ export class Ingest {
         if (!changed) return;
 
         this.deps.bus.publish(incidentId, { type: "utterance", utterance });
+        // After the utterance, so the dashboard never shows a gap between
+        // the caption disappearing and the final line appearing.
+        this.deps.captions.finalized(incidentId, event);
         this.deps.bus.publish(incidentId, {
             type: "analysis",
             analysis: this.deps.store.getAnalysisStatus(incidentId),

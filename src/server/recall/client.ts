@@ -111,9 +111,13 @@ export class RecallApiError extends Error {
     }
 }
 
-/** The Real-time events this app subscribes to. Partial transcripts are deliberately left out. */
+/**
+ * The Real-time events this app subscribes to. transcript.partial_data is the
+ * in-progress text behind live captions; it is shown but never stored.
+ */
 export const REALTIME_EVENTS = [
     "transcript.data",
+    "transcript.partial_data",
     "participant_events.join",
     "participant_events.leave",
     "participant_events.chat_message",

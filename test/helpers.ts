@@ -2,6 +2,7 @@ import request from "supertest";
 import { createServer, type IncidentScribeServer } from "../src/server/app";
 import { loadEnv } from "../src/server/config/env";
 import { VirtualScheduler } from "../src/server/lib/clock";
+import type { LlmProvider } from "../src/server/llm/provider";
 import { signRecallWebhook } from "../src/server/recall/verify";
 
 /**
@@ -86,14 +87,19 @@ export interface TestServer extends IncidentScribeServer {
 }
 
 export function makeServer(
-    options: { env?: Record<string, string | undefined>; recall?: FakeRecall } = {},
+    options: {
+        env?: Record<string, string | undefined>;
+        recall?: FakeRecall;
+        /** A model for live incidents; none (transcript-only) by default. */
+        llm?: LlmProvider | null;
+    } = {},
 ): TestServer {
     const scheduler = new VirtualScheduler(NOW_MS);
     const recall = options.recall ?? new FakeRecall();
     const server = createServer({
         env: loadEnv(options.env ?? TEST_ENV),
         databasePath: ":memory:",
-        llm: null,
+        llm: options.llm ?? null,
         llmStatus: { mode: "none", model: null, reason: "not configured in tests" },
         recallFetch: recall.fetch,
         scheduler,
@@ -189,6 +195,8 @@ export interface FakeParticipant {
     id: number;
     name: string;
     isHost?: boolean;
+    /** Google Meet's static_participant_id; null (a guest) when left out. */
+    staticId?: string | null;
 }
 
 export const ALEX: FakeParticipant = { id: 100, name: "Alex Rivera", isHost: true };
@@ -200,7 +208,7 @@ function participantJson(p: FakeParticipant) {
         name: p.name,
         is_host: p.isHost ?? false,
         platform: "desktop",
-        extra_data: { google_meet: { static_participant_id: null } },
+        extra_data: { google_meet: { static_participant_id: p.staticId ?? null } },
     };
 }
 

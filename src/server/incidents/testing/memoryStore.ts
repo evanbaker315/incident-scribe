@@ -11,8 +11,15 @@ import type {
     Utterance,
 } from "../../../shared/domain";
 import type { ReconciliationSummary } from "../../../shared/api";
+import { editedRevision } from "../../store/incidentStore";
 import { SUPERSEDED_BY_REBUILD } from "../chronology";
-import type { AnalysisCommit, AnalysisHead, IncidentStore, RebuiltRecord } from "../ports";
+import type {
+    AnalysisCommit,
+    AnalysisHead,
+    IncidentStore,
+    PostmortemEditResult,
+    RebuiltRecord,
+} from "../ports";
 
 /**
  * An in-memory IncidentStore for tests. It follows the same contract as the
@@ -297,10 +304,37 @@ export class MemoryIncidentStore implements IncidentStore {
 
     savePostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem {
         const list = this.postmortems.get(postmortem.incidentId) ?? [];
-        const stored: Postmortem = { ...postmortem, revision: list.length + 1 };
+        const stored: Postmortem = {
+            ...postmortem,
+            source: postmortem.source ?? "generated",
+            basedOnRevision: postmortem.basedOnRevision ?? null,
+            editedAt: postmortem.editedAt ?? null,
+            revision: list.length + 1,
+        };
         list.push(stored);
         this.postmortems.set(postmortem.incidentId, list);
         return stored;
+    }
+
+    savePostmortemUnlessEdited(
+        postmortem: Omit<Postmortem, "revision">,
+        startedFromRevision: number | null,
+    ): Postmortem | null {
+        const list = this.postmortems.get(postmortem.incidentId) ?? [];
+        const editedSince = list.some(
+            (p) => p.source === "edited" && p.revision > (startedFromRevision ?? 0),
+        );
+        return editedSince ? null : this.savePostmortem({ ...postmortem, source: "generated" });
+    }
+
+    saveEditedPostmortem(
+        incidentId: string,
+        markdown: string,
+        basedOnRevision: number,
+    ): PostmortemEditResult {
+        const latest = this.getLatestPostmortem(incidentId);
+        if (!latest || latest.revision !== basedOnRevision) return { saved: null, latest };
+        return { saved: this.savePostmortem(editedRevision(latest, markdown, this.now())) };
     }
 
     markPostmortemStale(incidentId: string): Postmortem | null {

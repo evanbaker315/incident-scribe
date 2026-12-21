@@ -1,10 +1,11 @@
 import request from "supertest";
 import { describe, expect, it } from "vitest";
-import { ReconciliationSummarySchema } from "../src/shared/api";
+import { IncidentDiagnosticsSchema, ReconciliationSummarySchema } from "../src/shared/api";
 import { createServer } from "../src/server/app";
 import { loadEnv } from "../src/server/config/env";
 import { inSpokenOrder } from "../src/server/incidents/chronology";
 import { VirtualScheduler } from "../src/server/lib/clock";
+import { DiagnosticsStore } from "../src/server/store/diagnosticsStore";
 import { MockLlmProvider } from "../src/server/llm/mock";
 import {
     ALEX,
@@ -55,7 +56,7 @@ function storedTranscriptJson() {
     });
 }
 
-function setup() {
+function setup(options: { downloadGate?: Promise<void> } = {}) {
     const scheduler = new VirtualScheduler(NOW_MS);
     const recall = new FakeRecall();
     recall.fallback = (req) => {
@@ -73,7 +74,11 @@ function setup() {
         databasePath: ":memory:",
         llm: new MockLlmProvider(),
         llmStatus: { mode: "anthropic", model: "mock", reason: null },
-        recallFetch: recall.fetch,
+        // Optionally hold the transcript download, to act while reconciliation runs.
+        recallFetch: async (input, init) => {
+            if (String(input) === DOWNLOAD_URL && options.downloadGate) await options.downloadGate;
+            return recall.fetch(input, init);
+        },
         scheduler,
         now: () => NOW_MS,
         dashboardDir: null,
@@ -212,5 +217,68 @@ describe("transcript recovery after a lost webhook", () => {
         expect(recall.requests.filter((r) => r.url === DOWNLOAD_URL)).toHaveLength(0);
         expect(server.store.getReconciliation(id)?.status).toBe("skipped");
         expect(server.store.getLatestPostmortem(id)?.complete).toBe(true);
+    });
+
+    it("keeps a person's edit saved during reconciliation, and records the rebuild batches", async () => {
+        let openDownload!: () => void;
+        const s = setup({ downloadGate: new Promise<void>((resolve) => (openDownload = resolve)) });
+        const { server, id } = s;
+
+        for (const line of CALL.filter((l) => !l.lost)) {
+            await postWebhook(
+                server,
+                "realtime",
+                transcriptEvent({
+                    botId: BOT,
+                    speaker: line.speaker,
+                    text: line.text,
+                    offsetSec: line.offsetSec,
+                }),
+            );
+        }
+        await postWebhook(
+            server,
+            "status",
+            statusEvent({ botId: BOT, code: "call_ended", atSec: 50 }),
+        );
+        await advanceUntil(s, () => server.store.getIncident(id)?.state === "completed");
+        const generated = server.store.getLatestPostmortem(id);
+        expect(generated?.source ?? "generated").toBe("generated");
+
+        // transcript.done arrives late; the download is held, so reconciliation is running...
+        await postWebhook(server, "status", transcriptDone(120));
+        await advanceUntil(s, () => false, 3);
+        const running = await request(server.apiApp).get(`/api/incidents/${id}/reconciliation`);
+        expect(running.body.status).toBe("running");
+
+        // ...when a person saves an edit.
+        const edit = await request(server.apiApp)
+            .put(`/api/incidents/${id}/postmortem`)
+            .send({ markdown: "# Edited by a person", basedOnRevision: generated?.revision });
+        expect(edit.status).toBe(200);
+
+        openDownload();
+        await advanceUntil(s, () => server.store.getReconciliation(id)?.status === "done");
+        await advanceUntil(s, () => false, 30);
+
+        // The recovery happened and the record was rebuilt...
+        expect(server.store.getReconciliation(id)).toMatchObject({ recovered: 1, rebuilt: true });
+        // ...but the edit is still the latest revision, flagged as having newer call data.
+        const latest = server.store.getLatestPostmortem(id);
+        expect(latest).toMatchObject({ source: "edited", markdown: "# Edited by a person" });
+        expect(latest?.revision).toBe(edit.body.revision);
+        expect(latest?.stale).toBe(true);
+
+        // Diagnostics: the rebuild's batches are recorded as kind "rebuild",
+        // covering every utterance in speech order, and the summary is shown.
+        const batches = new DiagnosticsStore(server.db).listBatches(id);
+        const rebuild = batches.filter((b) => b.kind === "rebuild");
+        expect(batches.some((b) => b.kind === "live")).toBe(true);
+        expect(rebuild.length).toBeGreaterThan(0);
+        expect(rebuild.flatMap((b) => b.utteranceIds)).toEqual(["U1", "U2", "U4", "U3"]);
+        const diagnostics = IncidentDiagnosticsSchema.parse(
+            (await request(server.apiApp).get(`/api/incidents/${id}/diagnostics`)).body,
+        );
+        expect(diagnostics.reconciliation).toMatchObject({ status: "done", recovered: 1 });
     });
 });

@@ -11,6 +11,7 @@ import {
     LlmError,
     type AnalysisProposal,
     type AnalyzeInput,
+    type CallInfo,
     type LlmProvider,
 } from "../llm/provider";
 import { inSpokenOrder } from "./chronology";
@@ -443,7 +444,7 @@ export class Analyzer {
 
         const first = batch[0];
         const range = batch.length === 1 ? first.id : `${first.id}-${batch[batch.length - 1].id}`;
-        const { proposal, error: lastError } = await this.propose(llm, input);
+        const { proposal, error: lastError, call } = await this.propose(llm, input);
 
         // Deleted while the model was answering: there is nothing left to write to.
         if (!store.getIncident(incidentId)) {
@@ -476,16 +477,23 @@ export class Analyzer {
             actions,
             situation,
         });
-        const commit = reduceAnalysis({
-            incidentId,
-            cursorSeq: last.seq,
-            now: isoNow(runtime.scheduler),
-            accepted,
-            timeline,
-            actions,
-            utterances: citable,
-            idFloor: store.recordIdFloor?.(incidentId),
-        });
+        const commit = {
+            ...reduceAnalysis({
+                incidentId,
+                cursorSeq: last.seq,
+                now: isoNow(runtime.scheduler),
+                accepted,
+                timeline,
+                actions,
+                utterances: citable,
+                idFloor: store.recordIdFloor?.(incidentId),
+            }),
+            batch: {
+                kind: "live" as const,
+                utteranceIds: batch.map((u) => u.id),
+                modelCallId: call.modelCallId ?? null,
+            },
+        };
 
         let updated: AnalysisStatus;
         try {
@@ -576,20 +584,24 @@ export class Analyzer {
     /**
      * One model call, retried once straight away: most failures here are
      * transient (a 529, a dropped connection, an occasional malformed reply).
+     * `call` is filled in by the provider (token usage) and the diagnostics
+     * recorder (the stored model call), so a batch can point at its call.
      */
     private async propose(
         llm: LlmProvider,
         input: AnalyzeInput,
-    ): Promise<{ proposal: AnalysisProposal | null; error: unknown }> {
+    ): Promise<{ proposal: AnalysisProposal | null; error: unknown; call: CallInfo }> {
+        const call: CallInfo = {};
         let error: unknown = null;
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
-                return { proposal: AnalysisProposalSchema.parse(await llm.analyze(input)), error };
+                const proposal = AnalysisProposalSchema.parse(await llm.analyze(input, call));
+                return { proposal, error, call };
             } catch (caught) {
                 error = caught;
             }
         }
-        return { proposal: null, error };
+        return { proposal: null, error, call };
     }
 
     /**
@@ -613,11 +625,10 @@ export class Analyzer {
         let actions: ActionItem[] = [];
         let situation: Situation | null = null;
         let rejected = 0;
-        const batches: string[][] = [];
+        const batches: NonNullable<RebuiltRecord["batches"]> = [];
 
         for (let start = 0; start < ordered.length; start += this.options.batchSize) {
             const batch = ordered.slice(start, start + this.options.batchSize);
-            batches.push(batch.map((u) => u.id));
             const citable = ordered.slice(0, start + batch.length);
             const context = ordered.slice(Math.max(0, start - this.options.contextSize), start);
             const input = this.analyzeInput(incidentId, {
@@ -628,8 +639,12 @@ export class Analyzer {
                 batch,
             });
             if (!input) throw new Error("the incident was deleted");
-            const { proposal, error } = await this.propose(llm, input);
+            const { proposal, error, call } = await this.propose(llm, input);
             if (!proposal) throw error ?? new Error("no proposal");
+            batches.push({
+                utteranceIds: batch.map((u) => u.id),
+                modelCallId: call.modelCallId ?? null,
+            });
 
             const accepted = guardProposal(proposal, {
                 utterances: citable,

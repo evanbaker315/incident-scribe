@@ -203,6 +203,45 @@ describe("webhook ingestion", () => {
     });
 });
 
+describe("rejoins", () => {
+    it("gives the workflow Meet's static ID, which stays the same when someone rejoins", async () => {
+        const server = makeServer();
+        seedIncident(server, "bot_1");
+        const joined: [string, string | null | undefined][] = [];
+        server.hooks.add({ participantJoined: (_id, p) => joined.push([p.id, p.stableId]) });
+
+        const first = { id: 400, name: "Priya Shah", staticId: "static-priya" };
+        const rejoined = { ...first, id: 401 };
+        await postWebhook(
+            server,
+            "realtime",
+            participantEvent({ botId: "bot_1", action: "join", participant: first }),
+        );
+        await postWebhook(
+            server,
+            "realtime",
+            participantEvent({ botId: "bot_1", action: "leave", participant: first }),
+        );
+        await postWebhook(
+            server,
+            "realtime",
+            participantEvent({ botId: "bot_1", action: "join", participant: rejoined }),
+        );
+        await postWebhook(
+            server,
+            "realtime",
+            participantEvent({ botId: "bot_1", action: "join", participant: SAM }),
+        );
+        await server.settle();
+
+        expect(joined).toEqual([
+            ["400", "static-priya"],
+            ["401", "static-priya"],
+            ["200", null],
+        ]);
+    });
+});
+
 describe("matching events to incidents", () => {
     it("keeps an event for an unknown bot unmatched until that bot is associated, then attaches it only there", async () => {
         const server = makeServer();
