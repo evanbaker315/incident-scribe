@@ -37,20 +37,14 @@ When the call ends, the postmortem draft is written from the same evidence-linke
 
 ## What Recall does and what this app does
 
-| Recall.ai                                                                                                                             | This app                                                                 |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Joins the meeting as a bot ([Create Bot](https://docs.recall.ai/reference/bot_create))                                                | Starts a bot on demand when you open an incident                         |
-| Real-time, speaker-attributed transcription ([`recallai_streaming`, low-latency](https://docs.recall.ai/docs/recallai-transcription)) | Stores finalized utterances and links every generated claim back to them |
-| Participant join/leave and chat events ([real-time webhooks](https://docs.recall.ai/docs/real-time-webhook-endpoints))                | Detects late joiners and `@scribe` questions                             |
-| Bot lifecycle events ([status webhooks](https://docs.recall.ai/docs/bot-status-change-events))                                        | Shows capture status and finalizes the postmortem                        |
-| Sends chat messages into the meeting ([Send Chat Message](https://docs.recall.ai/reference/bot_send_chat_message_create))             | Writes the catch-up and answers                                          |
-| Signs every webhook ([verification](https://docs.recall.ai/docs/authenticating-requests-from-recallai))                               | Verifies signatures before trusting anything                             |
-| Stores the recording for 24 hours ([retention](https://docs.recall.ai/docs/storage-and-playback))                                     | Keeps its own copy of the transcript in local SQLite                     |
-
-| Participant join/leave and chat events ([real-time webhooks](https://docs.recall.ai/docs/real-time-webhook-endpoints)) | Detects late joiners and `@scribe` questions |
-| Bot lifecycle events ([status webhooks](https://docs.recall.ai/docs/bot-status-change-events)) | Shows capture status and finalizes the postmortem |
-| Sends chat messages into the meeting ([Send Chat Message](https://docs.recall.ai/reference/bot_send_chat_message_create)) | Writes the catch-up and answers |
-| Signs every webhook ([verification](https://docs.recall.ai/docs/authenticating-requests-from-recallai)) | Verifies signatures before trusting anything |
+| Recall.ai                                                                                                                              | This app                                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Joins the meeting as a bot ([Create Bot](https://docs.recall.ai/reference/bot_create))                                                 | Starts a bot on demand when you open an incident                                     |
+| Real-time, speaker-attributed transcription ([`recallai_streaming`, low-latency](https://docs.recall.ai/docs/recallai-transcription))  | Stores finalized utterances and links every generated claim back to them             |
+| Participant join/leave and chat events ([real-time webhooks](https://docs.recall.ai/docs/real-time-webhook-endpoints))                 | Detects late joiners and `@scribe` questions                                         |
+| Bot lifecycle events ([status webhooks](https://docs.recall.ai/docs/bot-status-change-events))                                         | Shows capture status and finalizes the postmortem                                    |
+| Sends chat messages into the meeting ([Send Chat Message](https://docs.recall.ai/reference/bot_send_chat_message_create))              | Writes the catch-up and answers                                                      |
+| Signs every webhook ([verification](https://docs.recall.ai/docs/authenticating-requests-from-recallai))                                | Verifies signatures before trusting anything                                         |
 | Stores the recording for 24 hours, or nothing with zero data retention ([retention](https://docs.recall.ai/docs/storage-and-playback)) | Keeps its own copy of the transcript in local SQLite; can delete Recall's copy early |
 
 Incident analysis (turning transcript into structured incident data) happens in this app, with the Anthropic API.
@@ -163,15 +157,6 @@ A static domain matters: the status-webhook endpoint in the dashboard points at 
 cp .env.example .env
 ```
 
-| Variable                | Value                                                                     |
-| ----------------------- | ------------------------------------------------------------------------- |
-| `RECALL_REGION`         | Your workspace region, e.g. `us-west-2`                                   |
-| `RECALL_API_KEY`        | From step 1                                                               |
-| `RECALL_WEBHOOK_SECRET` | The workspace secret, starts with `whsec_`                                |
-| `PUBLIC_URL`            | `https://<your-static-domain>` (no trailing slash)                        |
-| `ANTHROPIC_API_KEY`     | For incident analysis. Without it, live calls run in transcript-only mode |
-| `LLM_MODEL`             | Default `claude-haiku-5-5`                                                |
-
 | Variable                                   | Value                                                                     |
 | ------------------------------------------ | ------------------------------------------------------------------------- |
 | `RECALL_REGION`                            | Your workspace region, e.g. `us-west-2`                                   |
@@ -180,7 +165,10 @@ cp .env.example .env
 | `PUBLIC_URL`                               | `https://<your-static-domain>` (no trailing slash)                        |
 | `ANTHROPIC_API_KEY`                        | For incident analysis. Without it, live calls run in transcript-only mode |
 | `LLM_MODEL`                                | Default `claude-haiku-5-5`                                                |
+| `LLM_MODEL_POSTMORTEM`                     | Optional. A different model for the postmortem only (see below)           |
 | `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL` | Optional. See [Slack and Discord](#slack-and-discord-optional)            |
+
+**Choosing the postmortem model.** Haiku is the default for everything, including the postmortem. Only two short narrative sections of the postmortem come from a model; the timeline, actions and open questions are rendered from the stored record. On three stored incidents, Sonnet's narratives were of similar quality and took about 2.5 s at about $0.006 each, against about 1.7 s and $0.0003 for Haiku. To try it anyway, set `LLM_MODEL_POSTMORTEM=claude-sonnet-5-5`.
 
 ### 4. Run a call
 
