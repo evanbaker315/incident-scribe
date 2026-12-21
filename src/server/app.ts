@@ -3,6 +3,7 @@ import express, { type ErrorRequestHandler, type Express } from "express";
 import type { Capabilities } from "../shared/api";
 import { liveMode, publicBaseUrl, type Env } from "./config/env";
 import { createApiApp, type ManualActions } from "./http/api";
+import { createOutputsRouter } from "./http/outputsApi";
 import { Analyzer } from "./incidents/analyzer";
 import { CatchupService } from "./incidents/catchup";
 import { CommandService } from "./incidents/commands";
@@ -15,12 +16,14 @@ import { generatePostmortem } from "./incidents/postmortem";
 import { Runtimes } from "./incidents/runtime";
 import { ReplayRunner } from "./replay/runner";
 import { IncidentBus } from "./lib/bus";
-import type { Scheduler } from "./lib/clock";
+import { RealScheduler, type Scheduler } from "./lib/clock";
 import type { LlmProvider } from "./llm/provider";
 import { RecallClient } from "./recall/client";
 import { createRecallWebhookRouter, RecallWebhookInbox } from "./recall/webhooks";
 import { openDatabase, type Db } from "./store/db";
 import { SqliteIncidentStore } from "./store/incidentStore";
+import { OutputDeliveryStore } from "./store/outputDeliveries";
+import { createOutputTargets, OutputService } from "./outputs/service";
 import { WebhookEventStore } from "./store/webhookEvents";
 
 /**
@@ -65,6 +68,8 @@ export interface IncidentScribeServer {
     ingest: Ingest;
     inbox: RecallWebhookInbox;
     lifecycle: BotLifecycle;
+    /** Slack and Discord posts for incidents that opted in. */
+    outputs: OutputService;
     /** Actions the API calls for replay, catch-up and postmortem; filled in below. */
     manual: Partial<ManualActions>;
     /** Public listener: Recall webhook routes only. */
@@ -120,6 +125,18 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         secret: env.RECALL_WEBHOOK_SECRET ?? "",
         now: options.now,
     });
+    // Optional Slack and Discord posts. Webhook URLs stay inside the targets.
+    const outputs = new OutputService({
+        store,
+        bus,
+        runtimes,
+        deliveries: new OutputDeliveryStore(db),
+        targets: createOutputTargets(env),
+        replaySendsOutputs: env.REPLAY_SEND_OUTPUTS,
+        retryScheduler: options.scheduler ?? new RealScheduler(),
+    });
+    const outputsCapabilities = outputs.capabilities();
+
     const lifecycle = new BotLifecycle({
         store,
         bus,
@@ -131,6 +148,10 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         botName: env.BOT_NAME,
         analysisMode: options.llm ? options.llm.name : "none",
         unmatched: inbox,
+        outputsConfigured: {
+            slack: outputsCapabilities.slack.configured,
+            discord: outputsCapabilities.discord.configured,
+        },
     });
 
     // The incident workflow. Ingest notifies these through the hook hub after
@@ -154,6 +175,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
     hooks.add(catchup);
     hooks.add(commands);
     hooks.add(finalizer);
+    hooks.add(outputs); //                              recording, catch-up, postmortem -> Slack/Discord
 
     // Each workflow module keeps timers and small caches per incident. Release
     // them once an incident is finished (the finalizer calls this when its
@@ -184,6 +206,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
     const capabilities = (): Capabilities => ({
         live: { enabled: live.enabled, reason: live.reason, region: env.RECALL_REGION ?? null },
         llm: options.llmStatus,
+        outputs: outputsCapabilities,
     });
 
     const webhookApp = express();
@@ -219,6 +242,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         manual,
         dashboardDir:
             options.dashboardDir === undefined ? DEFAULT_DASHBOARD_DIR : options.dashboardDir,
+        routers: [createOutputsRouter(outputs)],
     });
 
     return {
@@ -232,11 +256,15 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         ingest,
         inbox,
         lifecycle,
+        outputs,
         manual,
         replay,
         webhookApp,
         apiApp,
         async recover() {
+            // Slack/Discord sends cut off by the restart may or may not have
+            // gone out; mark them ambiguous rather than resend them.
+            outputs.recoverInterrupted();
             // Events stored before a crash or restart, in arrival order.
             await inbox.resumePending();
             // Incidents whose Create Bot outcome was never recorded.

@@ -22,6 +22,9 @@ export function openDatabase(filename: string): Db {
     // ON DELETE CASCADE to remove its transcript and derived records.
     db.pragma("foreign_keys = ON");
     db.exec(SCHEMA_SQL);
+    // Per-incident opt-in for Slack and Discord posts (off for older incidents).
+    addColumnIfMissing(db, "incidents", "post_to_slack", "INTEGER NOT NULL DEFAULT 0");
+    addColumnIfMissing(db, "incidents", "post_to_discord", "INTEGER NOT NULL DEFAULT 0");
     return db;
 }
 

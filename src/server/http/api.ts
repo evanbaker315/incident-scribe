@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import express, { type Express, type Request, type RequestHandler } from "express";
+import express, { type Express, type Request, type RequestHandler, type Router } from "express";
 import {
     type Capabilities,
     CreateIncidentRequestSchema,
@@ -46,6 +46,8 @@ export interface ApiDeps {
     manual?: Partial<ManualActions>;
     /** Built dashboard (dist/web). Served when it contains index.html. */
     dashboardDir?: string | null;
+    /** Feature routes kept in their own files, mounted behind the same local-only guard. */
+    routers?: Router[];
 }
 
 export function createApiApp(deps: ApiDeps): Express {
@@ -131,6 +133,8 @@ export function createApiApp(deps: ApiDeps): Express {
         deps.incidentDeleted(id);
         res.status(204).end();
     });
+
+    for (const router of deps.routers ?? []) app.use(router);
 
     app.use("/api", (_req, res) => {
         sendError(res, 404, "not_found", "No such API route.");
