@@ -3,6 +3,7 @@ import {
     BotStatusEventSchema,
     ParticipantEventSchema,
     type RecallParticipant,
+    type StoredTranscript,
     TranscriptEventSchema,
 } from "./schemas";
 
@@ -71,6 +72,9 @@ export type RecallInbound =
           code: string;
           subCode: string | null;
           updatedAt: string;
+          /** Kept so transcript.done can be followed by Retrieve Transcript. */
+          transcriptId: string | null;
+          recordingId: string | null;
       }
     | {
           /** A valid Recall event this app does not use, or one it could not parse. */
@@ -152,7 +156,7 @@ export function normalizeRecallEvent(body: unknown): RecallInbound {
         const parsed = ArtifactStatusEventSchema.safeParse(body);
         if (!parsed.success)
             return ignored(body, "artifact status payload did not match the schema");
-        const { bot, data } = parsed.data.data;
+        const { bot, data, transcript, recording } = parsed.data.data;
         return {
             kind: "artifact_status",
             botId: bot?.id ?? null,
@@ -160,10 +164,43 @@ export function normalizeRecallEvent(body: unknown): RecallInbound {
             code: data.code,
             subCode: data.sub_code ?? null,
             updatedAt: data.updated_at,
+            transcriptId: transcript?.id ?? null,
+            recordingId: recording?.id ?? null,
         };
     }
 
     return ignored(body, "event type is not used by this app");
+}
+
+/** One segment of Recall's stored transcript, in the app's terms. */
+export interface StoredSegment {
+    participant: ParticipantRef;
+    text: string;
+    startedAt: string | null;
+    startOffsetSec: number | null;
+    endOffsetSec: number | null;
+}
+
+/** Translates the downloaded transcript JSON. Segments with no words are dropped. */
+export function normalizeStoredTranscript(transcript: StoredTranscript): StoredSegment[] {
+    const segments: StoredSegment[] = [];
+    for (const segment of transcript) {
+        const text = segment.words
+            .map((word) => word.text)
+            .join(" ")
+            .trim();
+        if (text === "") continue;
+        const first = segment.words[0];
+        const last = segment.words.at(-1);
+        segments.push({
+            participant: toRef(segment.participant),
+            text,
+            startedAt: first?.start_timestamp?.absolute ?? null,
+            startOffsetSec: first?.start_timestamp?.relative ?? null,
+            endOffsetSec: last?.end_timestamp?.relative ?? null,
+        });
+    }
+    return segments;
 }
 
 /** The incident ID this app stored in the bot's metadata at creation, if present. */
