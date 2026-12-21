@@ -163,6 +163,11 @@ export class Analyzer {
         return this.states.get(incidentId)?.inFlight != null;
     }
 
+    /** True while backing off after a failed batch; the retry timer will run the next one. */
+    isRetryPending(incidentId: string): boolean {
+        return this.states.get(incidentId)?.retry != null;
+    }
+
     /** Cancels timers for an incident that is deleted or finished. */
     dispose(incidentId: string): void {
         const state = this.states.get(incidentId);
@@ -325,6 +330,11 @@ export class Analyzer {
             } catch (error) {
                 lastError = error;
             }
+        }
+
+        // Deleted while the model was answering: there is nothing left to write to.
+        if (!store.getIncident(incidentId)) {
+            return { outcome: "failed", lastSeqAtStart: status.lastSeq };
         }
 
         if (!proposal) {

@@ -54,7 +54,16 @@ export class CommandService {
         if (message.sender && message.sender === this.botName) return;
         const command = parseCommand(message.text);
         if (!command) return;
-        void this.answer(incidentId, command, message.sender ?? "someone");
+        // Hooks must return at once, so the answer runs unawaited; log a
+        // failure rather than let it crash the process.
+        this.answer(incidentId, command, message.sender ?? "someone").catch((error: unknown) => {
+            console.error("[commands] answer failed", error);
+        });
+    }
+
+    /** Forgets everything held for an incident that is finished or deleted. */
+    dispose(incidentId: string): void {
+        this.lastAnswerAtMs.delete(incidentId);
     }
 
     private async answer(incidentId: string, command: ParsedCommand, asker: string): Promise<void> {
@@ -125,6 +134,8 @@ export class CommandService {
             status = "failed";
             error = failure instanceof Error ? failure.message : String(failure);
         }
+        // The model call and the send take time; the incident may be gone by now.
+        if (!store.getIncident(incidentId)) return;
         const saved = store.addChatMessage({
             incidentId,
             direction: "outbound",

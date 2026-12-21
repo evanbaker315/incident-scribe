@@ -45,7 +45,7 @@ export function Notices({
             )}
             {stream === "closed" && (
                 <p className="notice notice-warn" role="status">
-                    Live updates stopped. Reload the page to reconnect.
+                    Live updates stopped. Trying to reconnect…
                 </p>
             )}
 

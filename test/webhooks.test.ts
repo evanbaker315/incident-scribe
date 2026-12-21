@@ -419,4 +419,19 @@ describe("bot status", () => {
             expect(response.status).toBe(200);
         }
     });
+
+    it("answers body errors with a short JSON error, never a stack trace", async () => {
+        const server = makeServer();
+        for (const encoding of ["gzip", "x-foo"]) {
+            const response = await request(server.webhookApp)
+                .post("/webhooks/recall/status")
+                .set("content-type", "application/json")
+                .set("content-encoding", encoding)
+                .send("not compressed");
+            expect(response.status).toBe(415);
+            expect(response.body).toEqual({ error: "bad request" });
+            expect(response.text).not.toMatch(/node_modules|at /);
+        }
+        expect(countRows(server, "webhook_events")).toBe(0);
+    });
 });

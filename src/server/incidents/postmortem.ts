@@ -8,6 +8,7 @@ import type {
 } from "../../shared/domain";
 import { isoNow } from "../lib/clock";
 import { LlmError, type PostmortemNarrative } from "../llm/provider";
+import { LifecycleError } from "./lifecycle";
 import type { WorkflowDeps } from "./ports";
 
 /**
@@ -58,6 +59,7 @@ export async function generatePostmortem(
 
     let narrative: PostmortemNarrative | null = null;
     let narrativeNote: string | null = null;
+    let narrativeFailure: string | null = null;
     if (!provider) {
         narrativeNote =
             "No model is configured (transcript-only mode), so Summary and Impact are taken from the stored situation.";
@@ -76,16 +78,24 @@ export async function generatePostmortem(
                 impact: parsed.impact.slice(0, MAX_NARRATIVE_CHARS),
             };
         } catch (error) {
-            const reason = error instanceof LlmError ? error.message : "invalid narrative output";
-            narrativeNote = `The narrative model failed (${reason}), so Summary and Impact are taken from the stored situation.`;
-            const item = store.addActivity({
-                incidentId,
-                level: "warn",
-                source: "llm",
-                message: `Postmortem narrative failed: ${reason}. Used the stored situation instead.`,
-            });
-            bus.publish(incidentId, { type: "activity", item });
+            narrativeFailure =
+                error instanceof LlmError ? error.message : "invalid narrative output";
+            narrativeNote = `The narrative model failed (${narrativeFailure}), so Summary and Impact are taken from the stored situation.`;
         }
+    }
+
+    // The model call can take a while, and the incident may be deleted meanwhile.
+    if (!store.getIncident(incidentId)) {
+        throw new LifecycleError("not_found", "The incident was deleted.");
+    }
+    if (narrativeFailure) {
+        const item = store.addActivity({
+            incidentId,
+            level: "warn",
+            source: "llm",
+            message: `Postmortem narrative failed: ${narrativeFailure}. Used the stored situation instead.`,
+        });
+        bus.publish(incidentId, { type: "activity", item });
     }
 
     const generatedAt = isoNow(runtime.scheduler);

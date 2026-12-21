@@ -7,6 +7,7 @@ import type {
     TimelineEntry,
 } from "../../shared/domain";
 import { isoNow, type TimerHandle } from "../lib/clock";
+import { LifecycleError } from "./lifecycle";
 import type { WorkflowDeps } from "./ports";
 
 /**
@@ -200,7 +201,17 @@ export class CatchupService {
         const queue = this.queueFor(incidentId);
         const names = [...queue.pending.values()].map((entry) => entry.participant.name);
         queue.pending.clear();
-        return this.send(incidentId, names);
+        const message = await this.send(incidentId, names);
+        if (!message) throw new LifecycleError("not_found", "Incident not found.");
+        return message;
+    }
+
+    /** Cancels the pending briefing and forgets an incident that is finished or deleted. */
+    dispose(incidentId: string): void {
+        const queue = this.queues.get(incidentId);
+        if (!queue) return;
+        if (queue.timer) this.deps.runtimes.get(incidentId).scheduler.clearTimer(queue.timer);
+        this.queues.delete(incidentId);
     }
 
     private hasContext(incidentId: string): boolean {
@@ -269,7 +280,8 @@ export class CatchupService {
         await this.send(incidentId, names);
     }
 
-    private async send(incidentId: string, names: string[]): Promise<ChatMessage> {
+    /** Returns null if the incident was deleted while the message was being sent. */
+    private async send(incidentId: string, names: string[]): Promise<ChatMessage | null> {
         const { store, bus, runtimes } = this.deps;
         const runtime = runtimes.get(incidentId);
         const text = renderCatchupMessage({
@@ -292,6 +304,7 @@ export class CatchupService {
             status = "failed";
             failure = error instanceof Error ? error.message : String(error);
         }
+        if (!store.getIncident(incidentId)) return null;
         const message = store.addChatMessage({
             incidentId,
             direction: "outbound",

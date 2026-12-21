@@ -81,7 +81,7 @@ Incident analysis (turning transcript into structured incident data) happens in 
   local API + Server-Sent Events :4001 (127.0.0.1 only) ──▶ dashboard
 ```
 
-The webhook listener and the dashboard API are separate listeners on purpose. Only port 4000 is forwarded by the tunnel; the dashboard and the "start a bot" API have no authentication and stay on localhost.
+The webhook listener and the dashboard API are separate listeners on purpose. Only port 4000 is forwarded by the tunnel; the dashboard and the "start a bot" API have no authentication and stay on localhost. Binding to localhost alone doesn't stop a web page in your browser from calling it, so the API also rejects requests whose `Host` isn't localhost (DNS rebinding), writes that aren't `application/json`, and writes from a non-local `Origin`.
 
 ### Follow one event through the code
 

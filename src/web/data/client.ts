@@ -53,13 +53,17 @@ async function request<T>(
     body?: unknown,
     signal?: AbortSignal,
 ): Promise<T> {
+    // The API accepts writes only as JSON (a guard against cross-site
+    // requests, see src/server/http/api.ts), so every write sends a JSON
+    // body, even an empty one.
+    const write = method !== "GET";
     let response: Response;
     try {
         response = await fetch(path, {
             method,
             signal,
-            headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-            body: body === undefined ? undefined : JSON.stringify(body),
+            headers: write ? { "Content-Type": "application/json" } : undefined,
+            body: write ? JSON.stringify(body ?? {}) : undefined,
         });
     } catch (error) {
         if (signal?.aborted) throw error;

@@ -211,7 +211,10 @@ export class RecallWebhookInbox {
 export function createRecallWebhookRouter(inbox: RecallWebhookInbox): Router {
     const router = express.Router();
     // Raw bytes, whatever the content type: the signature covers the exact body.
-    const rawBody = express.raw({ type: () => true, limit: "2mb" });
+    // No decompression: Recall sends plain JSON, and an unauthenticated
+    // request should not get the server to inflate anything before the
+    // signature is checked.
+    const rawBody = express.raw({ type: () => true, limit: "2mb", inflate: false });
 
     for (const route of ["realtime", "status"] as const) {
         router.post(`/webhooks/recall/${route}`, rawBody, (req, res) => {

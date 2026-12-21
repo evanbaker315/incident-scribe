@@ -141,11 +141,15 @@ describe("dashboard API", () => {
         await postWebhook(server, "realtime", transcriptEvent({ botId: "bot_1", text: "hello" }));
         await server.settle();
 
-        const refused = await request(server.apiApp).delete(`/api/incidents/${incident.id}`);
+        const refused = await request(server.apiApp)
+            .delete(`/api/incidents/${incident.id}`)
+            .send({});
         expect(refused.status).toBe(409);
 
         server.store.updateIncident(incident.id, { state: "completed" });
-        const deleted = await request(server.apiApp).delete(`/api/incidents/${incident.id}`);
+        const deleted = await request(server.apiApp)
+            .delete(`/api/incidents/${incident.id}`)
+            .send({});
         expect(deleted.status).toBe(204);
         expect(server.store.getIncident(incident.id)).toBeNull();
         const leftovers = server.db
@@ -154,6 +158,78 @@ describe("dashboard API", () => {
             )
             .get() as { n: number };
         expect(leftovers.n).toBe(0);
+    });
+});
+
+describe("local-only guard", () => {
+    it("answers the dashboard on any local host name and port", async () => {
+        const server = makeServer();
+        for (const host of ["localhost:5173", "127.0.0.1:4001", "[::1]:4001", "localhost"]) {
+            const response = await request(server.apiApp).get("/api/health").set("Host", host);
+            expect(response.status).toBe(200);
+        }
+    });
+
+    it("refuses a foreign Host header, as sent after DNS rebinding", async () => {
+        const server = makeServer();
+        for (const host of [
+            "attacker.example:4001",
+            "localhost.attacker.example",
+            "127.0.0.1.nip.io",
+        ]) {
+            const response = await request(server.apiApp).get("/api/incidents").set("Host", host);
+            expect(response.status).toBe(403);
+            expect(ApiErrorSchema.parse(response.body).error.code).toBe("forbidden");
+        }
+    });
+
+    it("accepts JSON writes from the dashboard, with or without a body", async () => {
+        const server = makeServer();
+        const incident = seedIncident(server, "bot_1");
+        const origin = "http://localhost:5173";
+
+        const patched = await request(server.apiApp)
+            .patch(`/api/incidents/${incident.id}`)
+            .set("Origin", origin)
+            .send({ autoCatchup: false });
+        expect(patched.status).toBe(200);
+
+        server.store.updateIncident(incident.id, { state: "completed" });
+        const deleted = await request(server.apiApp)
+            .delete(`/api/incidents/${incident.id}`)
+            .set("Origin", origin)
+            .set("Content-Type", "application/json");
+        expect(deleted.status).toBe(204);
+    });
+
+    it("refuses writes that are not JSON, which a page could send without a preflight", async () => {
+        const server = makeServer();
+        for (const type of [
+            "text/plain",
+            "application/x-www-form-urlencoded",
+            "multipart/form-data",
+        ]) {
+            const response = await request(server.apiApp)
+                .post("/api/replay")
+                .set("Content-Type", type)
+                .send("x");
+            expect(response.status).toBe(415);
+        }
+        const bodyless = await request(server.apiApp).post("/api/replay");
+        expect(bodyless.status).toBe(415);
+        expect(server.store.listIncidents()).toEqual([]);
+    });
+
+    it("refuses writes from another origin", async () => {
+        const server = makeServer();
+        for (const origin of ["https://evil.example", "null", "http://localhost.evil.example"]) {
+            const response = await request(server.apiApp)
+                .post("/api/replay")
+                .set("Origin", origin)
+                .send({});
+            expect(response.status).toBe(403);
+        }
+        expect(server.store.listIncidents()).toEqual([]);
     });
 });
 
@@ -169,7 +245,7 @@ describe("built dashboard", () => {
             store: server.store,
             bus: server.bus,
             lifecycle: server.lifecycle,
-            runtimes: server.runtimes,
+            incidentDeleted: () => {},
             capabilities: () => ({
                 live: { enabled: false, reason: null, region: null },
                 llm: { mode: "none", model: null, reason: null },

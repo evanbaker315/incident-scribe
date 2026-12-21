@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import express, { type Express, type Request } from "express";
+import express, { type Express, type Request, type RequestHandler } from "express";
 import {
     type Capabilities,
     CreateIncidentRequestSchema,
@@ -9,7 +9,6 @@ import {
 } from "../../shared/api";
 import type { ChatMessage, Incident, Postmortem } from "../../shared/domain";
 import { ACTIVE_CAPTURE_STATES, type BotLifecycle } from "../incidents/lifecycle";
-import type { Runtimes } from "../incidents/runtime";
 import type { IncidentBus } from "../lib/bus";
 import type { SqliteIncidentStore } from "../store/incidentStore";
 import { ApiHttpError, errorHandler, sendError } from "./errors";
@@ -41,7 +40,8 @@ export interface ApiDeps {
     store: SqliteIncidentStore;
     bus: IncidentBus;
     lifecycle: BotLifecycle;
-    runtimes: Runtimes;
+    /** Releases per-incident work and state after a delete. */
+    incidentDeleted: (incidentId: string) => void;
     capabilities: () => Capabilities;
     manual?: Partial<ManualActions>;
     /** Built dashboard (dist/web). Served when it contains index.html. */
@@ -52,6 +52,7 @@ export function createApiApp(deps: ApiDeps): Express {
     const { store, bus, lifecycle, manual = {} } = deps;
     const app = express();
     app.disable("x-powered-by");
+    app.use(localRequestsOnly);
     app.use("/api", express.json({ limit: "100kb" }));
 
     app.get("/api/health", (_req, res) => {
@@ -127,7 +128,7 @@ export function createApiApp(deps: ApiDeps): Express {
             );
         }
         store.deleteIncident(id);
-        deps.runtimes.unregister(id);
+        deps.incidentDeleted(id);
         res.status(204).end();
     });
 
@@ -139,6 +140,57 @@ export function createApiApp(deps: ApiDeps): Express {
 
     app.use(errorHandler);
     return app;
+}
+
+/**
+ * Listening on 127.0.0.1 keeps other machines out, but not web pages open in
+ * the user's own browser:
+ *
+ * - DNS rebinding points an attacker's host name at 127.0.0.1, so the browser
+ *   treats this API as that site's own. The Host header still carries the
+ *   attacker's name, so only local names are accepted.
+ * - Any page can send a cross-origin POST without asking first, as long as it
+ *   looks like a form or plain text. Requiring JSON for every write makes the
+ *   browser ask first (a CORS preflight), which this server never approves.
+ *   An Origin header, when present, must be local too.
+ *
+ * The Vite dev server forwards requests with the browser's Host and Origin
+ * (localhost:5173), which pass.
+ */
+const localRequestsOnly: RequestHandler = (req, res, next) => {
+    if (!isLocalHost(req.headers.host)) {
+        return sendError(res, 403, "forbidden", "This API only answers requests to localhost.");
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+        const contentType = (req.headers["content-type"] ?? "").split(";")[0].trim();
+        if (contentType.toLowerCase() !== "application/json") {
+            return sendError(
+                res,
+                415,
+                "unsupported_media_type",
+                "Send writes as application/json.",
+            );
+        }
+        const origin = req.headers.origin;
+        if (origin !== undefined && !isLocalOrigin(origin)) {
+            return sendError(res, 403, "forbidden", "Cross-origin requests are not allowed.");
+        }
+    }
+    next();
+};
+
+/** A Host header such as "localhost:5173": a loopback name, any port. */
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+function isLocalHost(host: string | undefined): boolean {
+    return host !== undefined && LOCAL_HOST.test(host);
+}
+
+/** An Origin header such as "http://localhost:5173". */
+function isLocalOrigin(origin: string): boolean {
+    if (!URL.canParse(origin)) return false;
+    const url = new URL(origin);
+    return (url.protocol === "http:" || url.protocol === "https:") && isLocalHost(url.host);
 }
 
 /** Serves the built dashboard, with index.html for client-side routes. */

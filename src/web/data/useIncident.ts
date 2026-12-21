@@ -5,6 +5,9 @@ import { errorMessage, getIncident, streamUrl } from "./client";
 
 export type StreamStatus = "connecting" | "open" | "reconnecting" | "closed";
 
+/** Waits before reopening a stream the browser gave up on, by consecutive failure. */
+const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000];
+
 export interface IncidentState {
     snapshot: IncidentSnapshot | null;
     /** Set when the snapshot could not be loaded. */
@@ -35,7 +38,6 @@ export function useIncident(id: string): IncidentState {
         setStream("connecting");
 
         const controller = new AbortController();
-        const source = new EventSource(streamUrl(id));
 
         // While a snapshot request is in flight, events are buffered and then
         // replayed on top of the response. Without this, a change that happens
@@ -62,35 +64,55 @@ export function useIncident(id: string): IncidentState {
             }
         }
 
-        source.onopen = () => {
-            setStream("open");
-            void loadSnapshot();
-        };
+        let retryTimer: ReturnType<typeof setTimeout> | undefined;
+        let failures = 0;
 
-        source.onerror = () => {
-            // EventSource reconnects on its own after network errors. It gives
-            // up (CLOSED) on an HTTP error such as a 404; fetching the snapshot
-            // then surfaces the server's error message.
-            if (source.readyState === EventSource.CLOSED) {
+        function connect(): EventSource {
+            const next = new EventSource(streamUrl(id));
+
+            next.onopen = () => {
+                failures = 0;
+                setStream("open");
+                void loadSnapshot();
+            };
+
+            next.onerror = () => {
+                // EventSource reconnects on its own after network errors.
+                if (next.readyState !== EventSource.CLOSED) {
+                    setStream("reconnecting");
+                    return;
+                }
+                // It gives up for good on an HTTP error, and Vite's proxy
+                // answers 502 while the server restarts, so open a new one
+                // after a growing delay. Fetching the snapshot surfaces the
+                // server's error message, such as a 404 for a deleted incident.
                 setStream("closed");
                 void loadSnapshot();
-            } else {
-                setStream("reconnecting");
-            }
-        };
+                const delay = RETRY_DELAYS_MS[Math.min(failures, RETRY_DELAYS_MS.length - 1)];
+                failures++;
+                retryTimer = setTimeout(() => {
+                    source = connect();
+                }, delay);
+            };
 
-        source.onmessage = (message: MessageEvent<string>) => {
-            const event = parseStreamEvent(message.data);
-            if (event === null) return;
-            if (buffered !== null) {
-                buffered.push(event);
-            } else {
-                setSnapshot((current) => current && applyStreamEvent(current, event));
-            }
-        };
+            next.onmessage = (message: MessageEvent<string>) => {
+                const event = parseStreamEvent(message.data);
+                if (event === null) return;
+                if (buffered !== null) {
+                    buffered.push(event);
+                } else {
+                    setSnapshot((current) => current && applyStreamEvent(current, event));
+                }
+            };
+
+            return next;
+        }
+
+        let source = connect();
 
         return () => {
             controller.abort();
+            clearTimeout(retryTimer);
             source.close();
         };
     }, [id]);

@@ -19,7 +19,6 @@ import type {
  */
 export class Runtimes implements RuntimeRegistry {
     private readonly custom = new Map<string, IncidentRuntime>();
-    private readonly liveRuntimes = new Map<string, IncidentRuntime>();
     private readonly scheduler: Scheduler;
 
     constructor(
@@ -40,22 +39,21 @@ export class Runtimes implements RuntimeRegistry {
         const custom = this.custom.get(incidentId);
         if (custom) return custom;
 
-        let live = this.liveRuntimes.get(incidentId);
-        if (!live) {
-            live = {
-                scheduler: this.scheduler,
-                llm: this.args.llm,
-                postmortemLlm: this.args.postmortemLlm ?? this.args.llm,
-                chat: new RecallChatSender(
-                    incidentId,
-                    this.args.store,
-                    this.args.client,
-                    this.scheduler,
-                ),
-            };
-            this.liveRuntimes.set(incidentId, live);
-        }
-        return live;
+        // Built on every call rather than cached: it only bundles shared
+        // objects, and a cache would keep an entry for every incident ever
+        // touched, deleted ones included (the store asks for the clock on
+        // every write).
+        return {
+            scheduler: this.scheduler,
+            llm: this.args.llm,
+            postmortemLlm: this.args.postmortemLlm ?? this.args.llm,
+            chat: new RecallChatSender(
+                incidentId,
+                this.args.store,
+                this.args.client,
+                this.scheduler,
+            ),
+        };
     }
 
     /** Use this runtime for one incident instead of the live default (replay does this). */
@@ -66,7 +64,6 @@ export class Runtimes implements RuntimeRegistry {
     /** Forget an incident's runtime, e.g. after it is deleted. */
     unregister(incidentId: string): void {
         this.custom.delete(incidentId);
-        this.liveRuntimes.delete(incidentId);
     }
 }
 

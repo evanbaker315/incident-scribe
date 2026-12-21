@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import express, { type Express } from "express";
+import express, { type ErrorRequestHandler, type Express } from "express";
 import type { Capabilities } from "../shared/api";
 import { liveMode, publicBaseUrl, type Env } from "./config/env";
 import { createApiApp, type ManualActions } from "./http/api";
@@ -148,11 +148,29 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
             const botId = store.getIncident(incidentId)?.botId;
             return botId ? webhookEvents.countPendingForBot(botId) : 0;
         },
+        (incidentId) => releaseIncident(incidentId),
     );
     hooks.add(analyzer);
     hooks.add(catchup);
     hooks.add(commands);
     hooks.add(finalizer);
+
+    // Each workflow module keeps timers and small caches per incident. Release
+    // them once an incident is finished (the finalizer calls this when its
+    // last follow-up is done) or deleted, so a long-running server does not
+    // hold on to every incident it has ever seen.
+    function releaseIncident(incidentId: string): void {
+        analyzer.dispose(incidentId);
+        catchup.dispose(incidentId);
+        commands.dispose(incidentId);
+        finalizer.dispose(incidentId);
+    }
+    // A failed incident never reaches the finalizer, so release it here.
+    hooks.add({
+        stateChanged: (incidentId, incident) => {
+            if (incident.state === "failed") releaseIncident(incidentId);
+        },
+    });
 
     const replay = new ReplayRunner({ store, runtimes, ingest });
 
@@ -175,12 +193,28 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
     webhookApp.use((_req, res) => {
         res.status(404).json({ error: "not found" });
     });
+    // Without this, Express answers errors (a malformed or oversized body,
+    // for example) with an HTML page that includes the stack trace. The
+    // public port gives away nothing about the server.
+    webhookApp.use(((error, _req, res, _next) => {
+        void _next;
+        const status = Number((error as { status?: unknown })?.status);
+        if (status >= 400 && status < 500) {
+            res.status(status).json({ error: "bad request" });
+            return;
+        }
+        console.error("[webhooks] unhandled error", error);
+        res.status(500).json({ error: "internal error" });
+    }) satisfies ErrorRequestHandler);
 
     const apiApp = createApiApp({
         store,
         bus,
         lifecycle,
-        runtimes,
+        incidentDeleted: (incidentId) => {
+            releaseIncident(incidentId);
+            runtimes.unregister(incidentId);
+        },
         capabilities,
         manual,
         dashboardDir:
@@ -207,6 +241,17 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
             await inbox.resumePending();
             // Incidents whose Create Bot outcome was never recorded.
             await lifecycle.reconcileRequesting();
+            // Incidents whose postmortem was not written: the finalizer's wait
+            // and its model call do not survive a restart, so start them over.
+            for (const incident of store.listIncidentsInState("finalizing")) {
+                store.updateIncident(incident.id, { state: "ending" });
+            }
+            for (const incident of store.listIncidentsInState("ending")) {
+                // Not awaited: finalizing can wait up to a minute and a half.
+                finalizer.finalize(incident.id).catch((error: unknown) => {
+                    console.error("[recover] finalize failed", error);
+                });
+            }
         },
     };
 }

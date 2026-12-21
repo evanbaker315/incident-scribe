@@ -43,6 +43,8 @@ export const DEFAULT_FINALIZE_OPTIONS: FinalizeOptions = {
 /** What the finalizer needs from the analyzer. */
 export interface AnalysisDrainer {
     drain(incidentId: string, timeoutMs: number): Promise<{ drained: boolean }>;
+    /** True while the analyzer is backing off after a failed batch. */
+    isRetryPending(incidentId: string): boolean;
 }
 
 /** Writes and stores one postmortem revision; implemented in postmortem.ts. */
@@ -54,7 +56,8 @@ export type PostmortemGenerator = (
 export class Finalizer {
     private readonly running = new Set<string>();
     private readonly lastUtteranceAtMs = new Map<string, number>();
-    private readonly endedAtMs = new Map<string, number>();
+    /** The last queued postmortem generation per incident; see inOrder(). */
+    private readonly generations = new Map<string, Promise<void>>();
 
     constructor(
         private readonly deps: WorkflowDeps,
@@ -62,44 +65,52 @@ export class Finalizer {
         private readonly generate: PostmortemGenerator,
         /** Number of stored webhooks for this incident not yet processed. */
         private readonly pendingEventCount: (incidentId: string) => number,
+        /** Called once an incident is completed and nothing more is pending for it. */
+        private readonly finished: (incidentId: string) => void = () => {},
         private readonly options: FinalizeOptions = DEFAULT_FINALIZE_OPTIONS,
     ) {}
 
     /** Hook: the incident changed capture state. */
     stateChanged(incidentId: string, incident: Incident): void {
-        if (incident.state === "ending") void this.finalize(incidentId);
+        if (incident.state === "ending") background("finalize", this.finalize(incidentId));
     }
 
     /** Hook: a finalized utterance was stored. */
     utteranceAdded(incidentId: string): void {
         const scheduler = this.deps.runtimes.get(incidentId).scheduler;
         this.lastUtteranceAtMs.set(incidentId, scheduler.now());
-        void this.onLateData(incidentId);
+        background("late data", this.onLateData(incidentId));
     }
 
     /** Dashboard "Regenerate": write a fresh revision from whatever exists now. */
-    async regenerate(incidentId: string): Promise<Postmortem> {
-        const status = this.deps.store.getAnalysisStatus(incidentId);
-        const behind = status.lastSeq - status.cursorSeq;
-        return this.generate(incidentId, {
-            complete: behind <= 0,
-            incompleteReason:
-                behind > 0
-                    ? `Analysis had not finished: ${behind} utterance(s) were not yet analyzed.`
-                    : null,
+    regenerate(incidentId: string): Promise<Postmortem> {
+        return this.inOrder(incidentId, () => {
+            const status = this.deps.store.getAnalysisStatus(incidentId);
+            const behind = status.lastSeq - status.cursorSeq;
+            return this.generate(incidentId, {
+                complete: behind <= 0,
+                incompleteReason:
+                    behind > 0
+                        ? `Analysis had not finished: ${behind} utterance(s) were not yet analyzed.`
+                        : null,
+            });
         });
+    }
+
+    /** Forgets everything held for an incident that is finished or deleted. */
+    dispose(incidentId: string): void {
+        this.lastUtteranceAtMs.delete(incidentId);
     }
 
     async finalize(incidentId: string): Promise<void> {
         if (this.running.has(incidentId)) return;
-        const { store, bus, runtimes } = this.deps;
+        const { store, runtimes } = this.deps;
         const runtime = runtimes.get(incidentId);
         const scheduler = runtime.scheduler;
         this.running.add(incidentId);
         try {
             if (store.getIncident(incidentId)?.state !== "ending") return;
             const startedMs = scheduler.now();
-            this.endedAtMs.set(incidentId, startedMs);
 
             // Transcript-only mode: there is no analysis to write a report from.
             if (!runtime.llm) {
@@ -108,6 +119,7 @@ export class Finalizer {
                     "completed",
                     "Transcript captured. No postmortem: no model is configured.",
                 );
+                this.finished(incidentId);
                 return;
             }
 
@@ -120,22 +132,26 @@ export class Finalizer {
 
             const complete = reasons.length === 0;
             try {
-                await this.generate(incidentId, {
-                    complete,
-                    incompleteReason: complete ? null : reasons.join(" "),
-                });
+                await this.inOrder(incidentId, () =>
+                    this.generate(incidentId, {
+                        complete,
+                        incompleteReason: complete ? null : reasons.join(" "),
+                    }),
+                );
             } catch (error) {
-                const item = store.addActivity({
+                this.reportFailure(
                     incidentId,
-                    level: "error",
-                    source: "llm",
-                    message: `Postmortem generation failed: ${errorMessage(error)}. Use Regenerate to try again.`,
-                });
-                bus.publish(incidentId, { type: "activity", item });
+                    `Postmortem generation failed: ${errorMessage(error)}. Use Regenerate to try again.`,
+                );
             }
+            if (!store.getIncident(incidentId)) return;
             this.setState(incidentId, "completed", null);
 
-            if (!complete) this.watchForLateAnalysis(incidentId);
+            if (complete) {
+                this.finished(incidentId);
+            } else {
+                this.watchForLateAnalysis(incidentId);
+            }
         } finally {
             this.running.delete(incidentId);
         }
@@ -147,6 +163,8 @@ export class Finalizer {
         const scheduler = runtimes.get(incidentId).scheduler;
 
         for (;;) {
+            // Deleted while waiting: finalize() sees the state is gone and stops.
+            if (!store.getIncident(incidentId)) return [];
             const now = scheduler.now();
             const lastData = Math.max(startedMs, this.lastUtteranceAtMs.get(incidentId) ?? 0);
             const pending = this.pendingEventCount(incidentId);
@@ -171,10 +189,14 @@ export class Finalizer {
                 return reasons;
             }
 
-            if (pending === 0 && quiet && !analyzed) {
-                // Ask the analyzer to flush now rather than wait for its debounce.
-                await this.analyzer.drain(incidentId, remaining);
-                continue;
+            // Ask the analyzer to flush now rather than wait for its debounce,
+            // unless it is backing off after a failure: its retry timer will
+            // try again, and asking sooner would call a broken model back to back.
+            if (pending === 0 && quiet && !analyzed && !this.analyzer.isRetryPending(incidentId)) {
+                const { drained } = await this.analyzer.drain(incidentId, remaining);
+                if (drained) continue;
+                // A failed batch makes drain() return at once, so fall through
+                // to the sleep below instead of looping straight back.
             }
             await this.sleep(incidentId, Math.min(this.options.pollMs, remaining));
         }
@@ -190,11 +212,12 @@ export class Finalizer {
         if (stale) bus.publish(incidentId, { type: "postmortem", postmortem: stale });
         const { drained } = await this.analyzer.drain(incidentId, this.options.maxWaitMs);
         await this.regenerateQuietly(incidentId, drained);
+        this.finished(incidentId);
     }
 
     /** After an incomplete report, regenerate once if analysis catches up within the window. */
     private watchForLateAnalysis(incidentId: string): void {
-        void (async () => {
+        const watch = async () => {
             const { drained } = await this.analyzer.drain(
                 incidentId,
                 this.options.lateAnalysisWindowMs,
@@ -206,26 +229,56 @@ export class Finalizer {
                 status.revision !== latest.analysisRevision ||
                 status.lastSeq !== latest.coversThroughSeq;
             if (drained && changed) await this.regenerateQuietly(incidentId, true);
-        })();
+            this.finished(incidentId);
+        };
+        background("late analysis", watch());
     }
 
     private async regenerateQuietly(incidentId: string, drained: boolean): Promise<void> {
         try {
-            await this.generate(incidentId, {
-                complete: drained,
-                incompleteReason: drained
-                    ? null
-                    : "Analysis had not caught up with late transcript.",
-            });
+            await this.inOrder(incidentId, () =>
+                this.generate(incidentId, {
+                    complete: drained,
+                    incompleteReason: drained
+                        ? null
+                        : "Analysis had not caught up with late transcript.",
+                }),
+            );
         } catch (error) {
-            const item = this.deps.store.addActivity({
+            this.reportFailure(
                 incidentId,
-                level: "error",
-                source: "llm",
-                message: `Postmortem regeneration failed: ${errorMessage(error)}`,
-            });
-            this.deps.bus.publish(incidentId, { type: "activity", item });
+                `Postmortem regeneration failed: ${errorMessage(error)}`,
+            );
         }
+    }
+
+    /**
+     * Runs postmortem generations for one incident one at a time. A draft
+     * reads the analysis revision before its model call but gets its own
+     * revision number when saved, so two overlapping generations could
+     * leave the older record as the latest revision.
+     */
+    private inOrder<T>(incidentId: string, task: () => Promise<T>): Promise<T> {
+        const previous = this.generations.get(incidentId) ?? Promise.resolve();
+        const result = previous.then(task);
+        const tail = result.then(
+            () => undefined,
+            () => undefined,
+        );
+        this.generations.set(incidentId, tail);
+        // Drop the entry once the queue is empty, so it never outlives the work.
+        void tail.then(() => {
+            if (this.generations.get(incidentId) === tail) this.generations.delete(incidentId);
+        });
+        return result;
+    }
+
+    /** Records a failure, unless the incident was deleted while the work ran. */
+    private reportFailure(incidentId: string, message: string): void {
+        const { store, bus } = this.deps;
+        if (!store.getIncident(incidentId)) return;
+        const item = store.addActivity({ incidentId, level: "error", source: "llm", message });
+        bus.publish(incidentId, { type: "activity", item });
     }
 
     private setState(
@@ -245,4 +298,11 @@ export class Finalizer {
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
+}
+
+/** Hooks must return at once, so their work runs unawaited; log failures instead of crashing. */
+function background(what: string, work: Promise<void>): void {
+    work.catch((error: unknown) => {
+        console.error(`[finalizer] ${what} failed`, error);
+    });
 }

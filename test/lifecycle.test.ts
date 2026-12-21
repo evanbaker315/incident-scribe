@@ -123,4 +123,19 @@ describe("reconciling after a restart", () => {
 
         expect(server.store.getIncident(incident.id)?.state).toBe("failed");
     });
+
+    it("finishes incidents left in ending or finalizing by the restart", async () => {
+        const server = makeServer();
+        const ending = seedIncident(server, "bot_1", "Ending");
+        const finalizing = seedIncident(server, "bot_2", "Finalizing");
+        server.store.updateIncident(ending.id, { state: "ending" });
+        server.store.updateIncident(finalizing.id, { state: "finalizing" });
+
+        await server.recover();
+        await server.settle();
+
+        // Transcript-only mode, so finalizing completes without a postmortem.
+        expect(server.store.getIncident(ending.id)?.state).toBe("completed");
+        expect(server.store.getIncident(finalizing.id)?.state).toBe("completed");
+    });
 });
