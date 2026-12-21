@@ -4,6 +4,7 @@ import type { Capabilities } from "../shared/api";
 import { liveMode, publicBaseUrl, type Env } from "./config/env";
 import { createApiApp, type ManualActions } from "./http/api";
 import { Analyzer } from "./incidents/analyzer";
+import { CaptionService } from "./incidents/captions";
 import { CatchupService } from "./incidents/catchup";
 import { CommandService } from "./incidents/commands";
 import { Finalizer } from "./incidents/finalize";
@@ -112,7 +113,8 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         scheduler: options.scheduler,
     });
 
-    const ingest = new Ingest({ store, bus, hooks, runtimes, botName: env.BOT_NAME });
+    const captions = new CaptionService({ store, bus, runtimes }); // partial transcripts -> live captions
+    const ingest = new Ingest({ store, bus, hooks, runtimes, captions, botName: env.BOT_NAME });
     const inbox = new RecallWebhookInbox({
         events: webhookEvents,
         store,
@@ -154,6 +156,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
     hooks.add(catchup);
     hooks.add(commands);
     hooks.add(finalizer);
+    hooks.add(captions);
 
     // Each workflow module keeps timers and small caches per incident. Release
     // them once an incident is finished (the finalizer calls this when its
@@ -164,6 +167,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         catchup.dispose(incidentId);
         commands.dispose(incidentId);
         finalizer.dispose(incidentId);
+        captions.dispose(incidentId);
     }
     // A failed incident never reaches the finalizer, so release it here.
     hooks.add({

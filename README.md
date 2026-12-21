@@ -56,7 +56,7 @@ Incident analysis (turning transcript into structured incident data) happens in 
       │  Recall bot joins as a participant
       ▼
  Recall.ai
-      │  real-time webhooks: transcript.data, participant join/leave, chat_message
+      │  real-time webhooks: transcript.data (+ partial_data), participant join/leave, chat_message
       │  status webhooks:    bot.joining_call … bot.call_ended, bot.done
       ▼
  tunnel ──▶ webhook listener :4000      only /webhooks/recall/* is exposed
@@ -98,6 +98,10 @@ The webhook listener and the dashboard API are separate listeners on purpose. On
 | 9. Write the postmortem when the call ends | `src/server/incidents/finalize.ts`, `src/server/incidents/postmortem.ts` |
 
 `src/server/incidents/ports.ts` describes the interfaces between these steps.
+
+### Live captions
+
+The bot also subscribes to `transcript.partial_data`: Recall's in-progress guess at what someone is saying, revised several times a second until the final `transcript.data` arrives. These take a shortcut at step 2. They are verified like every webhook, but not stored (a retry is dropped by an in-memory list of recent `webhook-id`s), and at step 4 `ingest.ts` hands them to `src/server/incidents/captions.ts` instead of the store. That module publishes `caption` and `caption_clear` stream events and nothing else, so partials never reach the transcript, the analyzer or a snapshot. A caption is keyed by speaker and first-word start time; a late partial for text that is already final is ignored, a final clears only the caption it replaces, and a caption with no update for 8 seconds is cleared on the incident's clock. Replay emits the same partials word by word.
 
 ## Live mode on Google Meet
 

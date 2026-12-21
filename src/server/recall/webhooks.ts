@@ -23,6 +23,12 @@ import { type HeaderBag, verifyRecallWebhook, WebhookVerificationError } from ".
  *   4. Process it: match the bot to an incident, then ingest. Events for one
  *      bot run one at a time, in arrival order, so transcript order holds.
  *
+ * Partial transcripts (transcript.partial_data, live caption text) are the one
+ * exception to step 2: they arrive several times a second, are replaced by
+ * the final transcript a moment later, and are useless after that, so they
+ * are verified but never stored. A small in-memory list of recent webhook-ids
+ * drops Recall's retries instead.
+ *
  * Matching uses the bot ID saved from Create Bot. An event for a bot this app
  * does not know is stored as `unmatched` and never attached to anything: the
  * status endpoint receives events for every bot in the workspace, including
@@ -32,6 +38,11 @@ import { type HeaderBag, verifyRecallWebhook, WebhookVerificationError } from ".
  */
 
 const MAX_ATTEMPTS = 3;
+
+/** Partial transcripts are verified but not stored: see the note above. */
+const PARTIAL_TRANSCRIPT = "transcript.partial_data";
+/** How many partial webhook-ids to remember for dropping retries. */
+const RECENT_PARTIALS = 5_000;
 
 export interface WebhookInboxDeps {
     events: WebhookEventStore;
@@ -44,10 +55,18 @@ export interface WebhookInboxDeps {
 }
 
 export type ReceiveResult =
-    { status: 200; webhookId: string; duplicate: boolean } | { status: 400 | 401; error: string };
+    | {
+          status: 200;
+          webhookId: string;
+          duplicate: boolean;
+          /** The parsed body of a partial transcript, which was not stored. */
+          partial?: unknown;
+      }
+    | { status: 400 | 401; error: string };
 
 export class RecallWebhookInbox {
     private readonly queue = new KeyedQueue();
+    private readonly recentPartials = new RecentIds(RECENT_PARTIALS);
     private readonly now: () => number;
 
     constructor(private readonly deps: WebhookInboxDeps) {
@@ -88,6 +107,11 @@ export class RecallWebhookInbox {
             return { status: 400, error: "body is not JSON" };
         }
 
+        if (eventName(body) === PARTIAL_TRANSCRIPT) {
+            const fresh = this.recentPartials.add(webhookId);
+            return { status: 200, webhookId, duplicate: !fresh, partial: body };
+        }
+
         const inserted = this.deps.events.insertPending({
             webhookId,
             route,
@@ -104,6 +128,24 @@ export class RecallWebhookInbox {
         const event = this.deps.events.get(webhookId);
         if (!event) return Promise.resolve();
         return this.queue.run(queueKey(event.botId), () => this.process(webhookId));
+    }
+
+    /**
+     * Shows a verified partial transcript as a live caption. Runs on the
+     * bot's queue so it keeps its place relative to the final transcripts.
+     */
+    enqueuePartial(webhookId: string, body: unknown): Promise<void> {
+        const event = normalizeRecallEvent(body);
+        // An unparseable partial is dropped quietly: one arrives several times
+        // a second, and the final transcript that follows is what counts.
+        if (event.kind !== "transcript" || event.final) return Promise.resolve();
+        return this.queue.run(queueKey(event.botId), () => {
+            const incident = this.deps.store.findIncidentByBotId(event.botId);
+            if (!incident) return;
+            const claimed = incidentIdFromMetadata(botMetadata(body));
+            if (claimed !== null && claimed !== incident.id) return;
+            this.deps.ingest.apply(incident.id, event, webhookId);
+        });
     }
 
     /** On startup: process everything that was stored but not finished, oldest first. */
@@ -226,7 +268,10 @@ export function createRecallWebhookRouter(inbox: RecallWebhookInbox): Router {
             }
             res.status(200).json({ ok: true });
             // Process after responding: Recall waits on our response, not on our work.
-            if (!result.duplicate) void inbox.enqueue(result.webhookId);
+            if (result.duplicate) return;
+            if (result.partial !== undefined)
+                void inbox.enqueuePartial(result.webhookId, result.partial);
+            else void inbox.enqueue(result.webhookId);
         });
     }
     return router;
@@ -258,6 +303,27 @@ class KeyedQueue {
         while (this.tails.size > 0) {
             await Promise.all(this.tails.values());
         }
+    }
+}
+
+/**
+ * A bounded set of recently seen IDs, oldest dropped first. Enough to catch a
+ * retry, which Recall sends within minutes, without growing forever.
+ */
+class RecentIds {
+    private readonly ids = new Set<string>();
+
+    constructor(private readonly capacity: number) {}
+
+    /** Returns false if the ID was already seen. */
+    add(id: string): boolean {
+        if (this.ids.has(id)) return false;
+        this.ids.add(id);
+        if (this.ids.size > this.capacity) {
+            const oldest = this.ids.values().next().value;
+            if (oldest !== undefined) this.ids.delete(oldest);
+        }
+        return true;
     }
 }
 
