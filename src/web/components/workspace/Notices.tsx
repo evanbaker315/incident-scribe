@@ -16,6 +16,11 @@ export function Notices({
 }) {
     const { incident, analysis } = snapshot;
     const behind = analysis.lastSeq - analysis.cursorSeq;
+    // During a call the analyzer deliberately waits for a pause before each
+    // batch, so one or two unanalyzed lines are normal. Only say something when
+    // it is genuinely lagging, or when lines are still waiting after the call.
+    const inCall = incident.state === "recording" || incident.state === "in_call";
+    const lagging = behind > 3 || (behind > 0 && !inCall);
 
     return (
         <div className="notices">
@@ -44,9 +49,9 @@ export function Notices({
                 </p>
             )}
 
-            {incident.analysisMode !== "none" && behind > 0 && (
+            {incident.analysisMode !== "none" && lagging && (
                 <p className="notice notice-info" role="status">
-                    Analysis is behind by {pluralize(behind, "utterance")}.
+                    Analysis is catching up: {pluralize(behind, "utterance")} not analyzed yet.
                 </p>
             )}
             {analysis.error && (
