@@ -1,6 +1,6 @@
-import { useState } from "react";
 import type { AnalysisMode, TimelineEntry } from "../../../shared/domain";
 import { HYPOTHESIS_LABELS, KIND_LABELS, formatTime, pluralize } from "../../lib/format";
+import { Icon } from "../Icon";
 import { Claim, Quote, type EvidenceSelectionProps } from "./evidence";
 
 interface Props extends EvidenceSelectionProps {
@@ -9,46 +9,54 @@ interface Props extends EvidenceSelectionProps {
 }
 
 export function TimelinePanel({ entries, analysisMode, ...selection }: Props) {
-    const [showReplaced, setShowReplaced] = useState(false);
-
     const sorted = [...entries].sort(
         (a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id),
     );
-    const replacedCount = sorted.filter((entry) => entry.supersededBy !== null).length;
-    // Replaced entries stay in place when shown, so the history reads in order.
-    const visible = showReplaced ? sorted : sorted.filter((entry) => entry.supersededBy === null);
+    const current = sorted.filter((entry) => entry.supersededBy === null);
+    // Replaced entries are history, not the current record. They stay
+    // available, in order, behind a disclosure under the rail.
+    const replaced = sorted.filter((entry) => entry.supersededBy !== null);
 
     return (
-        <section className="panel" aria-labelledby="timeline-heading">
+        <section className="panel timeline-panel" aria-labelledby="timeline-heading">
             <div className="panel-heading">
                 <h2 id="timeline-heading">Timeline</h2>
-                {replacedCount > 0 && (
-                    <button
-                        type="button"
-                        className="link-button small"
-                        aria-pressed={showReplaced}
-                        onClick={() => setShowReplaced(!showReplaced)}
-                    >
-                        {showReplaced
-                            ? "Hide replaced entries"
-                            : `Show ${pluralize(replacedCount, "replaced entry", "replaced entries")}`}
-                    </button>
+                {current.length > 0 && (
+                    <span className="panel-count">
+                        {pluralize(current.length, "entry", "entries")}
+                    </span>
                 )}
             </div>
 
-            {visible.length === 0 ? (
-                <p className="empty">
-                    {analysisMode === "none"
-                        ? "Analysis is off, so no timeline is built. The transcript is still captured."
-                        : "Timeline entries appear as the call is analyzed."}
-                </p>
-            ) : (
-                <ol className="timeline">
-                    {visible.map((entry) => (
-                        <TimelineItem key={entry.id} entry={entry} {...selection} />
-                    ))}
-                </ol>
-            )}
+            <div className="panel-scroll">
+                {current.length === 0 ? (
+                    <p className="empty">
+                        {analysisMode === "none"
+                            ? "Analysis is off, so no timeline is built. The transcript is still captured."
+                            : "Timeline entries appear as the call is analyzed."}
+                    </p>
+                ) : (
+                    <ol className="rail">
+                        {current.map((entry) => (
+                            <TimelineItem key={entry.id} entry={entry} {...selection} />
+                        ))}
+                    </ol>
+                )}
+
+                {replaced.length > 0 && (
+                    <details className="replaced">
+                        <summary>
+                            <Icon name="chevronDown" />
+                            {pluralize(replaced.length, "replaced entry", "replaced entries")}
+                        </summary>
+                        <ol className="rail rail-replaced">
+                            {replaced.map((entry) => (
+                                <TimelineItem key={entry.id} entry={entry} {...selection} />
+                            ))}
+                        </ol>
+                    </details>
+                )}
+            </div>
         </section>
     );
 }
@@ -56,11 +64,14 @@ export function TimelinePanel({ entries, analysisMode, ...selection }: Props) {
 function TimelineItem({ entry, ...selection }: { entry: TimelineEntry } & EvidenceSelectionProps) {
     const replaced = entry.supersededBy !== null;
     return (
-        <li className={`timeline-item kind-${entry.kind} ${replaced ? "is-replaced" : ""}`}>
-            <time className="timeline-time" dateTime={entry.occurredAt}>
-                {formatTime(entry.occurredAt)}
-            </time>
-            <Claim evidenceKey={`timeline:${entry.id}`} evidence={entry.evidence} {...selection}>
+        <li className={`rail-item kind-${entry.kind} ${replaced ? "is-replaced" : ""}`}>
+            <span className="rail-dot" aria-hidden="true" />
+            <Claim
+                evidenceKey={`timeline:${entry.id}`}
+                evidence={entry.evidence}
+                footer={entry.speaker && <span className="speaker">{entry.speaker}</span>}
+                {...selection}
+            >
                 <span className="claim-meta">
                     <span className="kind">{KIND_LABELS[entry.kind]}</span>
                     {entry.hypothesisStatus && (
@@ -69,9 +80,11 @@ function TimelineItem({ entry, ...selection }: { entry: TimelineEntry } & Eviden
                         </span>
                     )}
                     {replaced && <span className="status">Replaced by {entry.supersededBy}</span>}
+                    <time className="claim-time" dateTime={entry.occurredAt}>
+                        {formatTime(entry.occurredAt)}
+                    </time>
                 </span>
                 <span className="claim-text">{entry.summary}</span>
-                {entry.speaker && <span className="speaker">{entry.speaker}</span>}
                 {!replaced && <Quote text={entry.quote} />}
             </Claim>
         </li>

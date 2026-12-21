@@ -4,8 +4,9 @@ import type { Incident } from "../../shared/domain";
 import { errorMessage, listIncidents, startReplay } from "../data/client";
 import { useCapabilities } from "../data/useCapabilities";
 import { ModeBadge, SeverityBadge, StateLabel } from "../components/Badges";
+import { Icon } from "../components/Icon";
 import { NewIncidentForm } from "../components/NewIncidentForm";
-import { formatDateTime } from "../lib/format";
+import { formatDateTime, pluralize } from "../lib/format";
 import { useMutation } from "../lib/useMutation";
 
 export function IncidentListPage() {
@@ -19,28 +20,39 @@ export function IncidentListPage() {
     }
 
     return (
-        <div className="list-page">
-            <section className="start-panel" aria-labelledby="start-heading">
-                <h1 id="start-heading">Start an incident</h1>
+        <div className="home">
+            <section className="hero" aria-labelledby="hero-heading">
+                <h1 id="hero-heading">A live scribe for incident response.</h1>
+                <p className="hero-sub">
+                    Turn incident calls into evidence-backed timelines, responder briefings, and
+                    postmortem drafts.
+                </p>
+            </section>
 
-                <div className="replay-callout">
-                    <div>
-                        <h2>Try it without credentials</h2>
-                        <p>
+            <section className="start-grid" aria-label="Start an incident">
+                <div className="card start-card replay-card">
+                    <div className="start-card-heading">
+                        <h2>Try the simulated incident</h2>
+                        <p className="muted">
                             Runs a recorded payments outage through the same pipeline as a live
                             call. Nothing joins a real meeting and no chat messages are sent.
                         </p>
                     </div>
-                    <button
-                        type="button"
-                        className="button button-primary"
-                        onClick={runReplay}
-                        disabled={replay.pending}
-                    >
-                        {replay.pending ? "Starting simulation…" : "Run simulated incident"}
-                    </button>
+                    <TimelinePreview />
+                    <div className="form-actions">
+                        <button
+                            type="button"
+                            className="button button-primary button-large"
+                            onClick={runReplay}
+                            disabled={replay.pending}
+                        >
+                            <Icon name="play" />
+                            {replay.pending ? "Starting simulation…" : "Run simulated incident"}
+                        </button>
+                    </div>
                     {replay.error && (
                         <p className="form-error" role="alert">
+                            <Icon name="error" />
                             {replay.error}
                         </p>
                     )}
@@ -51,6 +63,53 @@ export function IncidentListPage() {
 
             <IncidentList />
         </div>
+    );
+}
+
+/**
+ * A still of what the simulation produces, drawn with the same rail as the
+ * workspace timeline. Decorative: the real entries appear once it runs.
+ */
+function TimelinePreview() {
+    const rows = [
+        {
+            kind: "observation",
+            label: "Observation",
+            text: "Checkout error rate rose to 35%",
+            ref: "U1",
+        },
+        {
+            kind: "observation",
+            label: "Observation",
+            text: "p99 latency up to 4 seconds",
+            ref: "U2",
+        },
+        { kind: "hypothesis", label: "Hypothesis", text: "Connection pool exhaustion", ref: "U4" },
+        { kind: "attempt", label: "Mitigation attempt", text: "Roll back to 2.13", ref: "U7" },
+        {
+            kind: "result",
+            label: "Mitigation result",
+            text: "Rollback to 2.13 completed",
+            ref: "U9",
+        },
+        {
+            kind: "result",
+            label: "Mitigation result",
+            text: "Error rate back to normal",
+            ref: "U10",
+        },
+    ];
+    return (
+        <ol className="preview-rail" aria-hidden="true">
+            {rows.map((row) => (
+                <li key={row.ref} className={`preview-row kind-${row.kind}`}>
+                    <span className="rail-dot" />
+                    <span className="preview-kind">{row.label}</span>
+                    <span className="preview-text">{row.text}</span>
+                    <span className="ref-chip">{row.ref}</span>
+                </li>
+            ))}
+        </ol>
     );
 }
 
@@ -67,9 +126,19 @@ function IncidentList() {
     }, []);
 
     return (
-        <section className="incident-list" aria-labelledby="incidents-heading">
-            <h2 id="incidents-heading">Incidents</h2>
-            {error && <p className="form-error">{error}</p>}
+        <section className="history" aria-labelledby="incidents-heading">
+            <div className="section-heading">
+                <h2 id="incidents-heading">Incidents</h2>
+                {incidents && incidents.length > 0 && (
+                    <span className="muted">{pluralize(incidents.length, "incident")}</span>
+                )}
+            </div>
+            {error && (
+                <p className="form-error" role="alert">
+                    <Icon name="error" />
+                    {error}
+                </p>
+            )}
             {incidents === null && !error && <p className="muted">Loading incidents…</p>}
             {incidents?.length === 0 && (
                 <p className="empty">
@@ -92,7 +161,7 @@ function IncidentList() {
                                     <ModeBadge mode={incident.mode} />
                                 </span>
                                 <StateLabel state={incident.state} />
-                                <time className="muted" dateTime={incident.createdAt}>
+                                <time className="incident-row-time" dateTime={incident.createdAt}>
                                     {formatDateTime(incident.createdAt)}
                                 </time>
                             </Link>

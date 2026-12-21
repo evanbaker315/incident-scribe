@@ -11,12 +11,15 @@ import {
 } from "../../data/client";
 import {
     CATCHUP_STATES,
+    STATE_LABELS,
     STOPPABLE_STATES,
     chatStatusLabel,
     formatDateTime,
 } from "../../lib/format";
 import { useMutation } from "../../lib/useMutation";
-import { ModeBadge, SeverityBadge, StateLabel } from "../Badges";
+import { Avatar } from "../Avatar";
+import { ModeBadge, SeverityBadge, stateTone } from "../Badges";
+import { Icon } from "../Icon";
 import { PostmortemFlags } from "../PostmortemFlags";
 
 /**
@@ -27,33 +30,80 @@ import { PostmortemFlags } from "../PostmortemFlags";
 export function IncidentHeader({ snapshot }: { snapshot: IncidentSnapshot }) {
     const { incident } = snapshot;
     return (
-        <header className="incident-header">
-            <div className="incident-title">
-                <h1>{incident.title}</h1>
-                <p className="incident-meta">
-                    <SeverityBadge severity={incident.severity} />
-                    <ModeBadge mode={incident.mode} />
-                    <span>{incident.service ?? "No service set"}</span>
-                    <span className="muted">Opened {formatDateTime(incident.createdAt)}</span>
-                </p>
+        <header className="card status-strip">
+            <div className="strip-top">
+                <div className="incident-title">
+                    <h1>{incident.title}</h1>
+                    <p className="incident-meta">
+                        <SeverityBadge severity={incident.severity} />
+                        <ModeBadge mode={incident.mode} />
+                        <span className="meta-service">{incident.service ?? "No service set"}</span>
+                        <span className="muted">
+                            Opened{" "}
+                            <time dateTime={incident.createdAt}>
+                                {formatDateTime(incident.createdAt)}
+                            </time>
+                        </span>
+                    </p>
+                </div>
+                <CaptureState incident={incident} />
+                {DELETABLE_STATES.includes(incident.state) && (
+                    <DeleteIncident incident={incident} />
+                )}
             </div>
 
-            <div className="capture">
-                <p className="capture-state">
-                    <StateLabel state={incident.state} />
-                    {incident.stateDetail && (
-                        <span className="capture-detail">{incident.stateDetail}</span>
-                    )}
-                </p>
+            {incident.state === "waiting_room" && <AdmitCallout detail={incident.stateDetail} />}
+
+            <div className="strip-bottom">
+                <Participants
+                    participants={snapshot.participants}
+                    ended={CAPTURE_OVER.includes(incident.state)}
+                />
+                <PostmortemStatus incident={incident} postmortem={snapshot.postmortem} />
                 <CaptureControls incident={incident} />
             </div>
-
-            <Participants
-                participants={snapshot.participants}
-                ended={CAPTURE_OVER.includes(incident.state)}
-            />
-            <PostmortemStatus incident={incident} postmortem={snapshot.postmortem} />
         </header>
+    );
+}
+
+/** The large capture chip. Keyed by state so a change cross-fades instead of snapping. */
+function CaptureState({ incident }: { incident: Incident }) {
+    // While waiting, the detail is the admit instruction, shown in the callout below.
+    const detail = incident.state === "waiting_room" ? null : incident.stateDetail;
+    return (
+        <div className="capture-state">
+            <span
+                key={incident.state}
+                className={`capture-chip tone-${stateTone(incident.state)}`}
+                data-testid="capture-chip"
+            >
+                <span className="capture-dot" aria-hidden="true" />
+                {STATE_LABELS[incident.state]}
+            </span>
+            {detail && <span className="capture-detail">{detail}</span>}
+        </div>
+    );
+}
+
+/**
+ * Google Meet holds the bot in the waiting room until a host admits it. This
+ * is the one moment the app needs something from a person, so it is loud.
+ */
+function AdmitCallout({ detail }: { detail: string | null }) {
+    const botName = detail?.match(/admit '(.+?)'/)?.[1];
+    return (
+        <div className="admit-callout" role="status">
+            <Icon name="alert" size={18} />
+            <div>
+                <strong>
+                    {botName ? `Admit '${botName}' in Google Meet` : "Admit the bot in Google Meet"}
+                </strong>
+                <span>
+                    {!botName && detail ? `${detail}. ` : ""}The bot is in the waiting room. The
+                    transcript starts after a host lets it in.
+                </span>
+            </div>
+        </div>
     );
 }
 
@@ -80,16 +130,17 @@ function CaptureControls({ incident }: { incident: Incident }) {
             {incident.mode === "live" && STOPPABLE_STATES.includes(incident.state) && (
                 <button
                     type="button"
-                    className="button button-danger"
+                    className="button button-danger button-small"
                     onClick={() => void stop.run()}
                     disabled={stop.pending}
                 >
+                    <Icon name="stop" />
                     {stop.pending ? "Stopping…" : "Stop capture"}
                 </button>
             )}
             <button
                 type="button"
-                className="button"
+                className="button button-secondary button-small"
                 onClick={onSendCatchup}
                 disabled={catchup.pending || analysisOff || !inCall}
                 title={
@@ -100,31 +151,33 @@ function CaptureControls({ incident }: { incident: Incident }) {
                           : "The bot has to be in the call to post in chat"
                 }
             >
+                <Icon name="send" />
                 {catchup.pending ? "Sending…" : "Send catch-up now"}
             </button>
-            <label className="checkbox">
+            <label className="switch switch-small">
                 <input
                     type="checkbox"
+                    role="switch"
                     checked={incident.autoCatchup}
                     disabled={toggle.pending || analysisOff}
                     onChange={(event) => void toggle.run(event.target.checked)}
+                    data-testid="auto-catchup"
                 />
+                <span className="switch-track" aria-hidden="true" />
                 <span>Auto catch-up for late joiners</span>
             </label>
 
             {lastCatchup && !catchup.pending && (
-                <p className="small muted" role="status">
+                <p className="control-note" role="status">
                     Catch-up {chatStatusLabel(lastCatchup)}.
                 </p>
             )}
             {error && (
                 <p className="form-error" role="alert">
+                    <Icon name="error" />
                     {error}
                 </p>
             )}
-            {(incident.state === "created" ||
-                incident.state === "completed" ||
-                incident.state === "failed") && <DeleteIncident incident={incident} />}
         </div>
     );
 }
@@ -146,16 +199,17 @@ function DeleteIncident({ incident }: { incident: Incident }) {
         return (
             <button
                 type="button"
-                className="button button-small"
+                className="button button-quiet button-small"
                 onClick={() => setConfirming(true)}
             >
+                <Icon name="trash" />
                 Delete incident
             </button>
         );
     }
     return (
         <span className="delete-confirm">
-            <span className="small">Delete the transcript and record from this app?</span>
+            <span className="delete-question">Delete the transcript and record from this app?</span>
             <button
                 type="button"
                 className="button button-small button-danger"
@@ -166,7 +220,7 @@ function DeleteIncident({ incident }: { incident: Incident }) {
             </button>
             <button
                 type="button"
-                className="button button-small"
+                className="button button-secondary button-small"
                 onClick={() => setConfirming(false)}
             >
                 Cancel
@@ -180,6 +234,9 @@ function DeleteIncident({ incident }: { incident: Incident }) {
     );
 }
 
+/** Deleting is offered only when no bot is, or could still be, in the call. */
+const DELETABLE_STATES: readonly Incident["state"][] = ["created", "completed", "failed"];
+
 /** Once the bot has left, Recall sends no more leave events, so presence is frozen. */
 const CAPTURE_OVER: readonly Incident["state"][] = ["ending", "finalizing", "completed", "failed"];
 
@@ -192,25 +249,48 @@ function Participants({ participants, ended }: { participants: Participant[]; en
     const people = present.filter((participant) => !participant.isBot);
     const bots = present.filter((participant) => participant.isBot);
 
+    const names = [
+        ...people.map((p) => (p.isHost ? `${p.name} (host)` : p.name)),
+        ...bots.map((p) => `${p.name} (bot)`),
+    ];
+
+    // Initials keep the strip to one line at screen-share sizes. The names
+    // follow as text where there is room, and in full in the tooltip and for
+    // screen readers.
     return (
-        <div className="participants">
-            <h2 className="small">{ended ? "Seen in the call" : "In the call"}</h2>
+        <div className="strip-group participants" title={names.join(", ") || undefined}>
+            <h2 className="strip-label">{ended ? "Seen in the call" : "In the call"}</h2>
             {present.length === 0 ? (
-                <p className="muted small">Nobody yet.</p>
+                <p className="strip-empty">Nobody yet.</p>
             ) : (
-                <ul>
-                    {people.map((participant) => (
-                        <li key={participant.id}>
-                            {participant.name}
-                            {participant.isHost && <span className="muted"> (host)</span>}
-                        </li>
-                    ))}
-                    {bots.map((participant) => (
-                        <li key={participant.id} className="participant-bot">
-                            {participant.name} (bot)
-                        </li>
-                    ))}
-                </ul>
+                <>
+                    <ul className="avatar-stack">
+                        {people.map((participant) => (
+                            <li key={participant.id} title={participant.name}>
+                                <Avatar name={participant.name} size="sm" />
+                                <span className="sr-only">
+                                    {participant.name}
+                                    {participant.isHost && " (host)"}
+                                </span>
+                            </li>
+                        ))}
+                        {bots.map((participant) => (
+                            <li
+                                key={participant.id}
+                                className="participant-bot"
+                                title={`${participant.name} (bot)`}
+                            >
+                                <span className="avatar avatar-sm avatar-bot" aria-hidden="true">
+                                    <Icon name="bot" size={14} />
+                                </span>
+                                <span className="sr-only">{participant.name} (bot)</span>
+                            </li>
+                        ))}
+                    </ul>
+                    <span className="people-names" aria-hidden="true">
+                        {names.join(", ")}
+                    </span>
+                </>
             )}
         </div>
     );
@@ -227,26 +307,28 @@ function PostmortemStatus({
     const analysisOff = incident.analysisMode === "none";
 
     return (
-        <div className="postmortem-status">
-            <h2 className="small">Postmortem</h2>
+        <div className="strip-group postmortem-status">
+            <h2 className="strip-label">Postmortem</h2>
             {postmortem ? (
-                <p>
-                    <Link to={`/incidents/${incident.id}/postmortem`}>
+                <p className="postmortem-line">
+                    <Link to={`/incidents/${incident.id}/postmortem`} className="postmortem-link">
+                        <Icon name="file" />
                         Draft revision {postmortem.revision}
                     </Link>{" "}
                     <PostmortemFlags postmortem={postmortem} />
                 </p>
             ) : (
-                <p className="muted small">
+                <p className="strip-empty">
                     {analysisOff ? "Not available without model analysis." : "No draft yet."}
                 </p>
             )}
             <button
                 type="button"
-                className="button button-small"
+                className="button button-secondary button-small"
                 onClick={() => void regenerate.run()}
                 disabled={regenerate.pending || analysisOff}
             >
+                <Icon name="refresh" />
                 {regenerate.pending
                     ? "Writing draft…"
                     : postmortem
@@ -255,6 +337,7 @@ function PostmortemStatus({
             </button>
             {regenerate.error && (
                 <p className="form-error" role="alert">
+                    <Icon name="error" />
                     {regenerate.error}
                 </p>
             )}

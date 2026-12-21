@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { Utterance } from "../../../shared/domain";
 import { formatTime, pluralize } from "../../lib/format";
+import { Avatar } from "../Avatar";
+import { Icon } from "../Icon";
 import type { EvidenceTarget } from "./evidence";
 
 interface Props {
@@ -38,9 +40,22 @@ export function TranscriptPanel({ utterances, highlight, onClearHighlight, empty
     const highlightKey = highlight?.key ?? null;
     useEffect(() => {
         if (highlightKey === null) return;
-        const first = listRef.current?.querySelector(".utterance.is-evidence");
-        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        first?.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
+        const list = listRef.current;
+        const first = list?.querySelector<HTMLElement>(".utterance.is-evidence");
+        if (!list || !first) return;
+        const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            ? "auto"
+            : "smooth";
+        // Scroll the transcript itself, not the page: scrollIntoView would also
+        // move the window and push the workspace header out of view.
+        const top = first.offsetTop - (list.clientHeight - first.offsetHeight) / 2;
+        list.scrollTo({ top, behavior });
+        // On stacked layouts the transcript may be partly off screen; bring the
+        // panel's top (heading and evidence bar) into view along with it.
+        const rect = list.getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom > window.innerHeight) {
+            list.closest("section")?.scrollIntoView({ block: "start", behavior });
+        }
     }, [highlightKey]);
 
     function onScroll() {
@@ -59,7 +74,7 @@ export function TranscriptPanel({ utterances, highlight, onClearHighlight, empty
             <div className="panel-heading">
                 <h2 id="transcript-heading">Transcript</h2>
                 {utterances.length > 0 && (
-                    <span className="muted small">{pluralize(utterances.length, "line")}</span>
+                    <span className="panel-count">{pluralize(utterances.length, "line")}</span>
                 )}
             </div>
 
@@ -93,21 +108,29 @@ export function TranscriptPanel({ utterances, highlight, onClearHighlight, empty
                             key={utterance.id}
                             className={`utterance ${highlighted.has(utterance.id) ? "is-evidence" : ""}`}
                         >
-                            <span className="utterance-meta">
-                                <span className="speaker">{utterance.speaker}</span>
-                                <time dateTime={utterance.startedAt}>
-                                    {formatTime(utterance.startedAt)}
-                                </time>
-                                <span className="utterance-id">{utterance.id}</span>
+                            <Avatar name={utterance.speaker} />
+                            <span className="utterance-body">
+                                <span className="utterance-meta">
+                                    <span className="speaker">{utterance.speaker}</span>
+                                    <time dateTime={utterance.startedAt}>
+                                        {formatTime(utterance.startedAt)}
+                                    </time>
+                                    <span className="utterance-id">{utterance.id}</span>
+                                </span>
+                                <span className="utterance-text">{utterance.text}</span>
                             </span>
-                            <span className="utterance-text">{utterance.text}</span>
                         </li>
                     ))}
                 </ol>
             )}
 
+            {/* Reserved for live captions (in-progress speech). Hidden until a
+                later phase feeds it, so the layout already has room for it. */}
+            <div className="captions" hidden aria-live="off" />
+
             {!following && utterances.length > 0 && (
-                <button type="button" className="button jump-latest" onClick={jumpToLatest}>
+                <button type="button" className="jump-latest" onClick={jumpToLatest}>
+                    <Icon name="arrowDown" />
                     Jump to latest
                 </button>
             )}
