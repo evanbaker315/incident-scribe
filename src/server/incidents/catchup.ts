@@ -1,0 +1,319 @@
+import type {
+    ActionItem,
+    ChatMessage,
+    Incident,
+    Participant,
+    Situation,
+    TimelineEntry,
+} from "../../shared/domain";
+import { isoNow, type TimerHandle } from "../lib/clock";
+import type { WorkflowDeps } from "./ports";
+
+/**
+ * Late-joiner catch-up: when someone joins a call that is already under way,
+ * post a short briefing in the meeting chat so they can get oriented without
+ * interrupting the people working the incident.
+ *
+ * The message is rendered from the incident record the analyzer already
+ * maintains. There is no model call on this path, so a briefing goes out a
+ * few seconds after the join instead of waiting on a model.
+ *
+ * Google Meet bots can only message everyone (a direct message returns
+ * cannot_direct_message_non_zoom_participant), so the briefing is public and
+ * says so.
+ */
+
+export interface CatchupOptions {
+    /** Joins this soon after recording starts are the initial roster, not late joiners. */
+    rosterGuardMs: number;
+    /** Joins this close together share one message. */
+    groupWindowMs: number;
+    /** Minimum gap between two automatic briefings in the same meeting. */
+    cooldownMs: number;
+    /** How long a join waits for enough context before it is dropped. */
+    contextWaitMs: number;
+    /** How often a waiting join re-checks whether there is enough context yet. */
+    contextPollMs: number;
+    /** Timeline entries needed before a briefing is useful. */
+    minTimelineEntries: number;
+}
+
+export const DEFAULT_CATCHUP_OPTIONS: CatchupOptions = {
+    rosterGuardMs: 20_000,
+    groupWindowMs: 4_000,
+    cooldownMs: 45_000,
+    contextWaitMs: 60_000,
+    contextPollMs: 5_000,
+    minTimelineEntries: 2,
+};
+
+/** Google Meet's limit is 4,000 characters; stay well under it. */
+const MAX_MESSAGE_LENGTH = 3_000;
+
+export type CatchupDecision =
+    { action: "brief" } | { action: "wait_for_context" } | { action: "skip"; reason: string };
+
+/**
+ * Whether a join deserves a briefing. Pure, so the rules are easy to test and
+ * read in one place.
+ */
+export function decideCatchup(args: {
+    incident: Incident;
+    participant: Participant;
+    nowMs: number;
+    hasContext: boolean;
+    options: CatchupOptions;
+}): CatchupDecision {
+    const { incident, participant, nowMs, hasContext, options } = args;
+    if (participant.isBot) return { action: "skip", reason: "the joiner is the bot" };
+    if (!incident.autoCatchup) return { action: "skip", reason: "automatic briefings are off" };
+    if (incident.state !== "recording" || !incident.recordingStartedAt) {
+        return { action: "skip", reason: "the call is not being recorded" };
+    }
+    const sinceRecording = nowMs - Date.parse(incident.recordingStartedAt);
+    if (sinceRecording < options.rosterGuardMs) {
+        return { action: "skip", reason: "joined with the initial roster" };
+    }
+    return hasContext ? { action: "brief" } : { action: "wait_for_context" };
+}
+
+/** Enough has been said that a briefing would help: a summary plus a couple of timeline entries. */
+export function hasEnoughContext(
+    situation: Situation | null,
+    timeline: TimelineEntry[],
+    minEntries: number,
+): boolean {
+    const current = timeline.filter((entry) => !entry.supersededBy);
+    return Boolean(situation?.briefing) && current.length >= minEntries;
+}
+
+/** The chat text. Plain text with newlines: Google Meet does not render formatting. */
+export function renderCatchupMessage(args: {
+    names: string[];
+    situation: Situation | null;
+    timeline: TimelineEntry[];
+    actions: ActionItem[];
+}): string {
+    const { names, situation, timeline, actions } = args;
+    const who = names.length
+        ? `Welcome, ${joinNames(names)}.`
+        : "Catch-up for anyone who just joined.";
+    const lines = [
+        `Incident Scribe catch-up (visible to everyone). ${who}`,
+        "This call is transcribed and analyzed by AI. Details below come from what has been said so far.",
+        "",
+    ];
+
+    // Each field is capped on its own so one long value can never push the
+    // root cause or the open actions out of the message.
+    if (situation) {
+        lines.push(`Situation: ${clip(situation.briefing, 600)}`);
+        if (situation.impact) lines.push(`Impact: ${clip(situation.impact, 200)}`);
+        if (situation.mitigationStatus) {
+            lines.push(`Mitigation: ${clip(situation.mitigationStatus, 200)}`);
+        }
+        lines.push(`Root cause: ${clip(describeRootCause(situation), 250)}`);
+    } else {
+        lines.push("Situation: no summary yet.");
+    }
+
+    const tried = timeline.filter(
+        (entry) => !entry.supersededBy && entry.kind === "mitigation_attempt",
+    );
+    if (tried.length) {
+        lines.push("", "Tried so far:");
+        for (const entry of tried.slice(-3)) lines.push(`- ${clip(entry.summary, 200)}`);
+    }
+
+    const open = actions.filter((action) => action.status !== "done");
+    if (open.length) {
+        lines.push("", "Open actions:");
+        for (const action of open.slice(0, 5)) {
+            lines.push(`- ${clip(action.description, 200)} (${action.owner ?? "unassigned"})`);
+        }
+    }
+
+    return clip(lines.join("\n"), MAX_MESSAGE_LENGTH);
+}
+
+function clip(text: string, max: number): string {
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function describeRootCause(situation: Situation): string {
+    const { status, statement } = situation.rootCause;
+    if (status === "confirmed" && statement) return statement;
+    if (status === "suspected" && statement) return `not confirmed (suspected: ${statement})`;
+    return "unknown";
+}
+
+function joinNames(names: string[]): string {
+    if (names.length <= 1) return names.join("");
+    return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+interface IncidentQueue {
+    /** Participants waiting for the next grouped send, keyed by participant ID. */
+    pending: Map<string, { participant: Participant; expiresAtMs: number }>;
+    timer: TimerHandle | null;
+    lastSentAtMs: number | null;
+}
+
+/**
+ * Decides, groups, paces and sends briefings. Register `participantJoined` on
+ * the workflow hooks. `sendNow` backs the dashboard's "Send catch-up now".
+ */
+export class CatchupService {
+    private readonly queues = new Map<string, IncidentQueue>();
+
+    constructor(
+        private readonly deps: WorkflowDeps,
+        private readonly options: CatchupOptions = DEFAULT_CATCHUP_OPTIONS,
+    ) {}
+
+    participantJoined(incidentId: string, participant: Participant): void {
+        const { store, runtimes } = this.deps;
+        const incident = store.getIncident(incidentId);
+        if (!incident) return;
+        const scheduler = runtimes.get(incidentId).scheduler;
+        const decision = decideCatchup({
+            incident,
+            participant,
+            nowMs: scheduler.now(),
+            hasContext: this.hasContext(incidentId),
+            options: this.options,
+        });
+        if (decision.action === "skip") return;
+
+        // A join that arrives before there is anything to say waits (up to
+        // contextWaitMs) instead of being dropped; the flush re-checks it.
+        const queue = this.queueFor(incidentId);
+        queue.pending.set(participant.id, {
+            participant,
+            expiresAtMs: scheduler.now() + this.options.contextWaitMs,
+        });
+        this.scheduleFlush(incidentId, this.options.groupWindowMs);
+    }
+
+    /** Manual send from the dashboard: ignores the cooldown and the roster guard. */
+    async sendNow(incidentId: string): Promise<ChatMessage> {
+        const queue = this.queueFor(incidentId);
+        const names = [...queue.pending.values()].map((entry) => entry.participant.name);
+        queue.pending.clear();
+        return this.send(incidentId, names);
+    }
+
+    private hasContext(incidentId: string): boolean {
+        const { store } = this.deps;
+        return hasEnoughContext(
+            store.getSituation(incidentId),
+            store.listTimeline(incidentId),
+            this.options.minTimelineEntries,
+        );
+    }
+
+    private queueFor(incidentId: string): IncidentQueue {
+        let queue = this.queues.get(incidentId);
+        if (!queue) {
+            queue = { pending: new Map(), timer: null, lastSentAtMs: null };
+            this.queues.set(incidentId, queue);
+        }
+        return queue;
+    }
+
+    private scheduleFlush(incidentId: string, delayMs: number): void {
+        const queue = this.queueFor(incidentId);
+        if (queue.timer) return; // a flush is already coming; this join rides along
+        const scheduler = this.deps.runtimes.get(incidentId).scheduler;
+        queue.timer = scheduler.setTimer(delayMs, async () => {
+            queue.timer = null;
+            await this.flush(incidentId);
+        });
+    }
+
+    private async flush(incidentId: string): Promise<void> {
+        const { store, runtimes } = this.deps;
+        const queue = this.queueFor(incidentId);
+        const scheduler = runtimes.get(incidentId).scheduler;
+        const now = scheduler.now();
+        const incident = store.getIncident(incidentId);
+
+        // Re-check everything right before sending: people leave, recording
+        // stops, and the host can switch briefings off while a join waits.
+        if (!incident || incident.state !== "recording" || !incident.autoCatchup) {
+            queue.pending.clear();
+            return;
+        }
+        const present = new Set(
+            store
+                .listParticipants(incidentId)
+                .filter((p) => !p.leftAt)
+                .map((p) => p.id),
+        );
+        for (const [id, entry] of queue.pending) {
+            if (!present.has(id) || entry.expiresAtMs <= now) queue.pending.delete(id);
+        }
+        if (queue.pending.size === 0) return;
+
+        if (!this.hasContext(incidentId)) {
+            this.scheduleFlush(incidentId, this.options.contextPollMs);
+            return;
+        }
+        if (queue.lastSentAtMs !== null && now - queue.lastSentAtMs < this.options.cooldownMs) {
+            this.scheduleFlush(incidentId, queue.lastSentAtMs + this.options.cooldownMs - now);
+            return;
+        }
+
+        const names = [...queue.pending.values()].map((entry) => entry.participant.name);
+        queue.pending.clear();
+        await this.send(incidentId, names);
+    }
+
+    private async send(incidentId: string, names: string[]): Promise<ChatMessage> {
+        const { store, bus, runtimes } = this.deps;
+        const runtime = runtimes.get(incidentId);
+        const text = renderCatchupMessage({
+            names,
+            situation: store.getSituation(incidentId),
+            timeline: store.listTimeline(incidentId),
+            actions: store.listActions(incidentId),
+        });
+        const createdAt = isoNow(runtime.scheduler);
+        this.queueFor(incidentId).lastSentAtMs = runtime.scheduler.now();
+
+        // Record the outcome only after Recall answers. A 200 means Recall
+        // accepted the request; Meet gives no delivery receipt, so "accepted"
+        // is the strongest status available.
+        let status: ChatMessage["status"];
+        let failure: string | null = null;
+        try {
+            status = (await runtime.chat.sendToEveryone(text)).status;
+        } catch (error) {
+            status = "failed";
+            failure = error instanceof Error ? error.message : String(error);
+        }
+        const message = store.addChatMessage({
+            incidentId,
+            direction: "outbound",
+            kind: "catchup",
+            sender: null,
+            recipients: "Everyone in the meeting",
+            text,
+            status,
+            error: failure,
+            createdAt,
+        });
+        if (failure) {
+            const reason = failure;
+            const item = store.addActivity({
+                incidentId,
+                level: "error",
+                source: "chat",
+                message: `Catch-up message failed to send: ${reason}`,
+            });
+            bus.publish(incidentId, { type: "activity", item });
+        }
+        bus.publish(incidentId, { type: "chat", message });
+        return message;
+    }
+}

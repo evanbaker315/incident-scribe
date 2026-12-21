@@ -1,0 +1,248 @@
+import type { Incident, Postmortem } from "../../shared/domain";
+import type { WorkflowDeps } from "./ports";
+
+/**
+ * Turns a finished call into a postmortem draft without racing the last of
+ * the data.
+ *
+ * When Recall reports bot.call_ended, the final transcript events, Recall's
+ * webhook retries and the analysis of the last utterances can all still be in
+ * flight. Writing the report immediately could miss the sentence that said
+ * the rollback worked. So the finalizer waits, up to a limit, until:
+ *
+ *   1. no webhook for the incident is still waiting to be processed,
+ *   2. the transcript has been quiet for a few seconds (Recall sends nothing
+ *      after bot.done, which arrives about two seconds after call_ended), and
+ *   3. the analyzer has caught up with the last utterance.
+ *
+ * If the limit is reached, the report is written anyway and marked
+ * incomplete with the reason. Anything that arrives later marks the report
+ * stale and triggers one regeneration.
+ *
+ *   ending ──(caught up, or timed out)──▶ finalizing ──▶ completed
+ */
+
+export interface FinalizeOptions {
+    /** Longest the finalizer waits for the conditions above. */
+    maxWaitMs: number;
+    /** How long the transcript must be quiet after the call ended. */
+    quietMs: number;
+    /** How often the conditions are re-checked. */
+    pollMs: number;
+    /** After an incomplete report, how long to keep watching for analysis to catch up. */
+    lateAnalysisWindowMs: number;
+}
+
+export const DEFAULT_FINALIZE_OPTIONS: FinalizeOptions = {
+    maxWaitMs: 90_000,
+    quietMs: 10_000,
+    pollMs: 1_000,
+    lateAnalysisWindowMs: 120_000,
+};
+
+/** What the finalizer needs from the analyzer. */
+export interface AnalysisDrainer {
+    drain(incidentId: string, timeoutMs: number): Promise<{ drained: boolean }>;
+}
+
+/** Writes and stores one postmortem revision; implemented in postmortem.ts. */
+export type PostmortemGenerator = (
+    incidentId: string,
+    status: { complete: boolean; incompleteReason: string | null },
+) => Promise<Postmortem>;
+
+export class Finalizer {
+    private readonly running = new Set<string>();
+    private readonly lastUtteranceAtMs = new Map<string, number>();
+    private readonly endedAtMs = new Map<string, number>();
+
+    constructor(
+        private readonly deps: WorkflowDeps,
+        private readonly analyzer: AnalysisDrainer,
+        private readonly generate: PostmortemGenerator,
+        /** Number of stored webhooks for this incident not yet processed. */
+        private readonly pendingEventCount: (incidentId: string) => number,
+        private readonly options: FinalizeOptions = DEFAULT_FINALIZE_OPTIONS,
+    ) {}
+
+    /** Hook: the incident changed capture state. */
+    stateChanged(incidentId: string, incident: Incident): void {
+        if (incident.state === "ending") void this.finalize(incidentId);
+    }
+
+    /** Hook: a finalized utterance was stored. */
+    utteranceAdded(incidentId: string): void {
+        const scheduler = this.deps.runtimes.get(incidentId).scheduler;
+        this.lastUtteranceAtMs.set(incidentId, scheduler.now());
+        void this.onLateData(incidentId);
+    }
+
+    /** Dashboard "Regenerate": write a fresh revision from whatever exists now. */
+    async regenerate(incidentId: string): Promise<Postmortem> {
+        const status = this.deps.store.getAnalysisStatus(incidentId);
+        const behind = status.lastSeq - status.cursorSeq;
+        return this.generate(incidentId, {
+            complete: behind <= 0,
+            incompleteReason:
+                behind > 0
+                    ? `Analysis had not finished: ${behind} utterance(s) were not yet analyzed.`
+                    : null,
+        });
+    }
+
+    async finalize(incidentId: string): Promise<void> {
+        if (this.running.has(incidentId)) return;
+        const { store, bus, runtimes } = this.deps;
+        const runtime = runtimes.get(incidentId);
+        const scheduler = runtime.scheduler;
+        this.running.add(incidentId);
+        try {
+            if (store.getIncident(incidentId)?.state !== "ending") return;
+            const startedMs = scheduler.now();
+            this.endedAtMs.set(incidentId, startedMs);
+
+            // Transcript-only mode: there is no analysis to write a report from.
+            if (!runtime.llm) {
+                this.setState(
+                    incidentId,
+                    "completed",
+                    "Transcript captured. No postmortem: no model is configured.",
+                );
+                return;
+            }
+
+            const reasons = await this.waitUntilSettled(incidentId, startedMs);
+
+            // Compare-and-set: only the first finalizer run moves the state on,
+            // so a repeated call_ended or done notification does nothing.
+            if (store.getIncident(incidentId)?.state !== "ending") return;
+            this.setState(incidentId, "finalizing", "Writing the postmortem draft");
+
+            const complete = reasons.length === 0;
+            try {
+                await this.generate(incidentId, {
+                    complete,
+                    incompleteReason: complete ? null : reasons.join(" "),
+                });
+            } catch (error) {
+                const item = store.addActivity({
+                    incidentId,
+                    level: "error",
+                    source: "llm",
+                    message: `Postmortem generation failed: ${errorMessage(error)}. Use Regenerate to try again.`,
+                });
+                bus.publish(incidentId, { type: "activity", item });
+            }
+            this.setState(incidentId, "completed", null);
+
+            if (!complete) this.watchForLateAnalysis(incidentId);
+        } finally {
+            this.running.delete(incidentId);
+        }
+    }
+
+    /** Polls until the three conditions hold or maxWaitMs passes. Returns what was still missing. */
+    private async waitUntilSettled(incidentId: string, startedMs: number): Promise<string[]> {
+        const { store, runtimes } = this.deps;
+        const scheduler = runtimes.get(incidentId).scheduler;
+
+        for (;;) {
+            const now = scheduler.now();
+            const lastData = Math.max(startedMs, this.lastUtteranceAtMs.get(incidentId) ?? 0);
+            const pending = this.pendingEventCount(incidentId);
+            const quiet = now - lastData >= this.options.quietMs;
+            const status = store.getAnalysisStatus(incidentId);
+            const analyzed = status.cursorSeq >= status.lastSeq;
+
+            if (pending === 0 && quiet && analyzed) return [];
+
+            const remaining = startedMs + this.options.maxWaitMs - now;
+            if (remaining <= 0) {
+                const reasons: string[] = [];
+                if (pending > 0)
+                    reasons.push(`${pending} webhook event(s) were still being processed.`);
+                if (!quiet)
+                    reasons.push("Transcript was still arriving when the report was written.");
+                if (!analyzed) {
+                    reasons.push(
+                        `Analysis had not finished: ${status.lastSeq - status.cursorSeq} utterance(s) were not yet analyzed.`,
+                    );
+                }
+                return reasons;
+            }
+
+            if (pending === 0 && quiet && !analyzed) {
+                // Ask the analyzer to flush now rather than wait for its debounce.
+                await this.analyzer.drain(incidentId, remaining);
+                continue;
+            }
+            await this.sleep(incidentId, Math.min(this.options.pollMs, remaining));
+        }
+    }
+
+    /** Late transcript after a report exists: mark it stale and regenerate once. */
+    private async onLateData(incidentId: string): Promise<void> {
+        const { store, bus } = this.deps;
+        const incident = store.getIncident(incidentId);
+        const latest = store.getLatestPostmortem(incidentId);
+        if (!incident || incident.state !== "completed" || !latest || latest.stale) return;
+        const stale = store.markPostmortemStale(incidentId);
+        if (stale) bus.publish(incidentId, { type: "postmortem", postmortem: stale });
+        const { drained } = await this.analyzer.drain(incidentId, this.options.maxWaitMs);
+        await this.regenerateQuietly(incidentId, drained);
+    }
+
+    /** After an incomplete report, regenerate once if analysis catches up within the window. */
+    private watchForLateAnalysis(incidentId: string): void {
+        void (async () => {
+            const { drained } = await this.analyzer.drain(
+                incidentId,
+                this.options.lateAnalysisWindowMs,
+            );
+            const latest = this.deps.store.getLatestPostmortem(incidentId);
+            const status = this.deps.store.getAnalysisStatus(incidentId);
+            const changed =
+                !latest ||
+                status.revision !== latest.analysisRevision ||
+                status.lastSeq !== latest.coversThroughSeq;
+            if (drained && changed) await this.regenerateQuietly(incidentId, true);
+        })();
+    }
+
+    private async regenerateQuietly(incidentId: string, drained: boolean): Promise<void> {
+        try {
+            await this.generate(incidentId, {
+                complete: drained,
+                incompleteReason: drained
+                    ? null
+                    : "Analysis had not caught up with late transcript.",
+            });
+        } catch (error) {
+            const item = this.deps.store.addActivity({
+                incidentId,
+                level: "error",
+                source: "llm",
+                message: `Postmortem regeneration failed: ${errorMessage(error)}`,
+            });
+            this.deps.bus.publish(incidentId, { type: "activity", item });
+        }
+    }
+
+    private setState(
+        incidentId: string,
+        state: Incident["state"],
+        stateDetail: string | null,
+    ): void {
+        const incident = this.deps.store.updateIncident(incidentId, { state, stateDetail });
+        this.deps.bus.publish(incidentId, { type: "incident", incident });
+    }
+
+    private sleep(incidentId: string, ms: number): Promise<void> {
+        const scheduler = this.deps.runtimes.get(incidentId).scheduler;
+        return new Promise((resolve) => scheduler.setTimer(ms, resolve));
+    }
+}
+
+function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
