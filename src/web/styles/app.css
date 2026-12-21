@@ -3430,3 +3430,45 @@ fieldset:disabled .segment input {
         order: 2;
     }
 }
+
+/* ---------- Recall retention: ZDR and "Delete Recall media now" ---------- */
+
+.zdr-field {
+    display: grid;
+    gap: 4px;
+}
+
+.field-help {
+    padding-left: 46px;
+    color: var(--muted);
+    font-size: var(--text-xs);
+    line-height: 1.45;
+}
+
+.pill-zdr {
+    background: var(--success-bg);
+    color: var(--success-ink);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+.recall-media {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.control-note-success {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--success-ink);
+    font-size: var(--text-sm);
+}
+
+/* With the extra action, the bottom row can run out of room: wrap the
+   controls to a new line rather than squeezing the participants to nothing. */
+.strip-bottom .participants {
+    min-width: 11rem;
+}

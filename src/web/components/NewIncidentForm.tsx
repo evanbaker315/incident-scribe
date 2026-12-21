@@ -6,6 +6,7 @@ import { createIncident } from "../data/client";
 import { useMutation } from "../lib/useMutation";
 import { Icon } from "./Icon";
 import { OutputOptions } from "./OutputOptions";
+import { ZeroDataRetentionField } from "./ZeroDataRetention";
 
 const FIELD_LABELS: Record<string, string> = {
     title: "Title",
@@ -45,6 +46,7 @@ export function NewIncidentForm({ capabilities }: { capabilities: Capabilities |
             autoCatchup: form.get("autoCatchup") === "on",
             postToSlack: form.get("postToSlack") === "on",
             postToDiscord: form.get("postToDiscord") === "on",
+            zeroDataRetention: form.get("zeroDataRetention") === "on",
         });
         if (!parsed.success) {
             const issue = parsed.error.issues[0];
@@ -131,6 +133,7 @@ export function NewIncidentForm({ capabilities }: { capabilities: Capabilities |
                     <span>Post a catch-up in the meeting chat when someone joins late</span>
                 </label>
                 <OutputOptions capabilities={capabilities} />
+                <ZeroDataRetentionField />
                 <div className="form-actions">
                     <button type="submit" className="button button-secondary">
                         <Icon name="send" />

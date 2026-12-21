@@ -248,3 +248,12 @@ export function getWebhookPayload(
         signal,
     );
 }
+
+/** "Delete Recall media now": Recall deletes the recording media it stored for the bot. */
+export function deleteRecallMedia(id: string): Promise<{ deletedAt: string }> {
+    return request(
+        "POST",
+        `${incidentPath(id)}/recall-media/delete`,
+        z.object({ deletedAt: z.string() }),
+    );
+}

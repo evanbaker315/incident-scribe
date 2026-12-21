@@ -19,6 +19,7 @@ import {
 import { useMutation } from "../../lib/useMutation";
 import { Avatar } from "../Avatar";
 import { ModeBadge, SeverityBadge, stateTone } from "../Badges";
+import { RecallMediaControl, ZdrPill } from "../ZeroDataRetention";
 import { Icon } from "../Icon";
 import { PostmortemFlags } from "../PostmortemFlags";
 import { OutputsStrip } from "./OutputsStrip";
@@ -38,6 +39,7 @@ export function IncidentHeader({ snapshot }: { snapshot: IncidentSnapshot }) {
                     <p className="incident-meta">
                         <SeverityBadge severity={incident.severity} />
                         <ModeBadge mode={incident.mode} />
+                        <ZdrPill incident={incident} />
                         <span className="meta-service">{incident.service ?? "No service set"}</span>
                         <span className="muted">
                             Opened{" "}
@@ -137,6 +139,7 @@ function CaptureControls({ incident }: { incident: Incident }) {
 
     return (
         <div className="capture-controls">
+            <RecallMediaControl incident={incident} />
             {incident.mode === "live" && STOPPABLE_STATES.includes(incident.state) && (
                 <button
                     type="button"
