@@ -111,7 +111,7 @@ export function reduceAnalysis(input: ReduceInput): AnalysisCommit {
                 id,
                 incidentId: input.incidentId,
                 description: change.description,
-                owner: change.owner,
+                owner: displayName(change.owner),
                 status: change.status,
                 evidence: change.evidence,
                 quote: change.quote,
@@ -126,7 +126,7 @@ export function reduceAnalysis(input: ReduceInput): AnalysisCommit {
         }
         changedActions.set(existing.id, {
             ...existing,
-            owner: change.owner ?? existing.owner,
+            owner: displayName(change.owner) ?? existing.owner,
             status: change.status ?? existing.status,
             evidence: change.evidence,
             quote: change.quote,
@@ -194,4 +194,14 @@ function maxNumber(ids: string[], prefix: string): number {
         }
     }
     return max;
+}
+
+/**
+ * Real-time transcripts are lowercase, so an owner the model could only take
+ * from the transcript ("sam") would otherwise be shown in lowercase.
+ * Participant names from the meeting keep their own capitalization.
+ */
+function displayName(name: string | null): string | null {
+    if (!name || name !== name.toLowerCase()) return name;
+    return name.replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
 }
