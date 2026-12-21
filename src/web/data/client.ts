@@ -11,6 +11,14 @@ import {
     type OutputDeliverySummary,
     type StartReplayRequest,
     type UpdateIncidentRequest,
+    EventTraceSchema,
+    GlobalDiagnosticsSchema,
+    IncidentDiagnosticsSchema,
+    WebhookPayloadSchema,
+    type EventTrace,
+    type GlobalDiagnostics,
+    type IncidentDiagnostics,
+    type WebhookPayload,
 } from "../../shared/api";
 import {
     ChatMessageSchema,
@@ -195,5 +203,48 @@ export function resendDelivery(deliveryId: number): Promise<OutputDeliverySummar
         "POST",
         `/api/output-deliveries/${encodeURIComponent(String(deliveryId))}/resend`,
         OutputDeliverySummarySchema,
+    );
+}
+
+// Diagnostics (local developer tool; payloads come back redacted unless revealed)
+
+export function getGlobalDiagnostics(signal?: AbortSignal): Promise<GlobalDiagnostics> {
+    return request("GET", "/api/diagnostics", GlobalDiagnosticsSchema, undefined, signal);
+}
+
+export function getIncidentDiagnostics(
+    id: string,
+    signal?: AbortSignal,
+): Promise<IncidentDiagnostics> {
+    return request(
+        "GET",
+        `${incidentPath(id)}/diagnostics`,
+        IncidentDiagnosticsSchema,
+        undefined,
+        signal,
+    );
+}
+
+function webhookPath(webhookId: string): string {
+    return `/api/webhook-events/${encodeURIComponent(webhookId)}`;
+}
+
+export function getEventTrace(webhookId: string, signal?: AbortSignal): Promise<EventTrace> {
+    return request("GET", `${webhookPath(webhookId)}/trace`, EventTraceSchema, undefined, signal);
+}
+
+/** Redacted unless `reveal` is true, which returns this one event's raw body. */
+export function getWebhookPayload(
+    webhookId: string,
+    reveal: boolean,
+    signal?: AbortSignal,
+): Promise<WebhookPayload> {
+    const query = reveal ? "?reveal=1" : "";
+    return request(
+        "GET",
+        `${webhookPath(webhookId)}/payload${query}`,
+        WebhookPayloadSchema,
+        undefined,
+        signal,
     );
 }

@@ -1,4 +1,4 @@
-import { Link } from "react-router";
+import { Link, NavLink } from "react-router";
 import { useCapabilities } from "../data/useCapabilities";
 import { THEME_LABELS, useTheme, type ThemePreference } from "../lib/theme";
 import { BrandMark, Icon, type IconName } from "./Icon";
@@ -17,6 +17,10 @@ export function NavBar() {
                     <BrandMark />
                     <span>Incident Scribe</span>
                 </Link>
+                <NavLink to="/diagnostics" className="nav-link">
+                    <Icon name="pulse" />
+                    Diagnostics
+                </NavLink>
                 <ServerStatus />
                 <ThemeToggle />
             </nav>

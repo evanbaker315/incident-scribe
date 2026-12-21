@@ -48,6 +48,13 @@ export function IncidentHeader({ snapshot }: { snapshot: IncidentSnapshot }) {
                     </p>
                 </div>
                 <CaptureState incident={incident} />
+                <Link
+                    to={`/incidents/${encodeURIComponent(incident.id)}/diagnostics`}
+                    className="button button-quiet button-small"
+                >
+                    <Icon name="pulse" />
+                    Diagnostics
+                </Link>
                 {DELETABLE_STATES.includes(incident.state) && (
                     <DeleteIncident incident={incident} />
                 )}
