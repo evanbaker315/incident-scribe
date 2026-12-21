@@ -21,6 +21,7 @@ import { Avatar } from "../Avatar";
 import { ModeBadge, SeverityBadge, stateTone } from "../Badges";
 import { Icon } from "../Icon";
 import { PostmortemFlags } from "../PostmortemFlags";
+import { OutputsStrip } from "./OutputsStrip";
 
 /**
  * Title, capture state and the controls that act on the bot. Mutation results
@@ -62,6 +63,8 @@ export function IncidentHeader({ snapshot }: { snapshot: IncidentSnapshot }) {
                 <PostmortemStatus incident={incident} postmortem={snapshot.postmortem} />
                 <CaptureControls incident={incident} />
             </div>
+
+            <OutputsStrip snapshot={snapshot} />
         </header>
     );
 }

@@ -7,6 +7,7 @@ import { ModeBadge, SeverityBadge, StateLabel } from "../components/Badges";
 import { Icon } from "../components/Icon";
 import { NewIncidentForm } from "../components/NewIncidentForm";
 import { formatDateTime, pluralize } from "../lib/format";
+import { configuredTargetsText } from "../lib/outputs";
 import { useMutation } from "../lib/useMutation";
 
 export function IncidentListPage() {
@@ -36,6 +37,8 @@ export function IncidentListPage() {
                         <p className="muted">
                             Runs a recorded payments outage through the same pipeline as a live
                             call. Nothing joins a real meeting and no chat messages are sent.
+                            {capabilities?.outputs?.replaySendsOutputs &&
+                                ` Updates are posted to ${configuredTargetsText(capabilities)}, prefixed [Simulated].`}
                         </p>
                     </div>
                     <TimelinePreview />
