@@ -1,0 +1,160 @@
+import type {
+    ActionItem,
+    ActivityItem,
+    AnalysisStatus,
+    ChatMessage,
+    Incident,
+    Participant,
+    Postmortem,
+    Situation,
+    TimelineEntry,
+    Utterance,
+} from "../../shared/domain";
+import type { IncidentBus } from "../lib/bus";
+import type { Scheduler } from "../lib/clock";
+import type { LlmProvider } from "../llm/provider";
+
+/**
+ * Internal contracts between the parts of the incident workflow.
+ *
+ * The flow, in the order a developer should read it:
+ *
+ *   1. recall/webhooks.ts   verify, store the raw event as pending, return 200
+ *   2. incidents/ingest.ts  normalize it and write utterances, participants, chat, status
+ *   3. incidents/analyzer.ts   turn new utterances into timeline, actions and situation
+ *   4. http/sse.ts          push every change to the dashboard
+ *   5. incidents/catchup.ts brief people who join late, in meeting chat
+ *   6. incidents/finalize.ts   when the call ends, write the postmortem
+ *
+ * Each module depends on these interfaces, not on each other, so each can be
+ * tested on its own with an in-memory store and a VirtualScheduler.
+ */
+
+// ---------------------------------------------------------------------------
+// Storage
+// ---------------------------------------------------------------------------
+
+export interface IncidentReader {
+    getIncident(id: string): Incident | null;
+    listUtterances(incidentId: string, afterSeq?: number): Utterance[];
+    listParticipants(incidentId: string): Participant[];
+    /** All entries including superseded ones, oldest first. */
+    listTimeline(incidentId: string): TimelineEntry[];
+    listActions(incidentId: string): ActionItem[];
+    getSituation(incidentId: string): Situation | null;
+    listChat(incidentId: string): ChatMessage[];
+    getAnalysisStatus(incidentId: string): AnalysisStatus;
+    getLatestPostmortem(incidentId: string): Postmortem | null;
+}
+
+/** One analysis batch, applied atomically. */
+export interface AnalysisCommit {
+    /** The seq of the last utterance this batch covered. */
+    cursorSeq: number;
+    /** New or changed timeline entries (full rows). */
+    timeline: TimelineEntry[];
+    /** New or changed action items (full rows). */
+    actions: ActionItem[];
+    /** The new situation, or null to leave it unchanged. */
+    situation: Situation | null;
+}
+
+export interface AnalysisWriter {
+    /**
+     * Upserts the rows, replaces the situation, moves the cursor to
+     * `cursorSeq`, increments the analysis revision and clears the error,
+     * all in one transaction. Returns the new status.
+     */
+    commitAnalysis(incidentId: string, commit: AnalysisCommit): AnalysisStatus;
+    /** Records an analysis failure without moving the cursor. */
+    recordAnalysisError(incidentId: string, message: string): AnalysisStatus;
+}
+
+export interface WorkflowWriter {
+    updateIncident(id: string, patch: Partial<Omit<Incident, "id">>): Incident;
+    addChatMessage(message: Omit<ChatMessage, "id">): ChatMessage;
+    updateChatMessage(
+        id: string,
+        patch: Partial<Pick<ChatMessage, "status" | "error">>,
+    ): ChatMessage;
+    /** Saves a new postmortem revision (revision number assigned by the store). */
+    savePostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem;
+    /** Flags the latest revision stale. Returns it, or null if there is none. */
+    markPostmortemStale(incidentId: string): Postmortem | null;
+    addActivity(item: Omit<ActivityItem, "id" | "createdAt">): ActivityItem;
+}
+
+export type IncidentStore = IncidentReader & AnalysisWriter & WorkflowWriter;
+
+// ---------------------------------------------------------------------------
+// Outbound chat
+// ---------------------------------------------------------------------------
+
+export interface ChatSendResult {
+    /** "accepted": Recall took the request. "simulated": replay, nothing was sent. */
+    status: "accepted" | "simulated";
+}
+
+/**
+ * Sends a message to everyone in the meeting.
+ *
+ * Google Meet only supports "everyone": a direct message to one participant
+ * returns HTTP 400 cannot_direct_message_non_zoom_participant (verified on a
+ * live call). Rejects on failure.
+ */
+export interface ChatSender {
+    sendToEveryone(text: string): Promise<ChatSendResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Per-incident runtime
+// ---------------------------------------------------------------------------
+
+/**
+ * What differs between a live incident and a simulated one. Live incidents get
+ * a RealScheduler, the configured model (or none) and a sender that calls
+ * Recall. Replay gets a VirtualScheduler, the mock model and a sender that
+ * only records.
+ */
+export interface IncidentRuntime {
+    scheduler: Scheduler;
+    /** null in transcript-only mode, when no working model key is configured. */
+    llm: LlmProvider | null;
+    /** Model used for the postmortem narrative; defaults to `llm`. */
+    postmortemLlm: LlmProvider | null;
+    chat: ChatSender;
+}
+
+export interface RuntimeRegistry {
+    get(incidentId: string): IncidentRuntime;
+}
+
+// ---------------------------------------------------------------------------
+// Workflow notifications
+// ---------------------------------------------------------------------------
+
+/**
+ * What ingest tells the rest of the workflow after it has stored something.
+ * Implementations must return quickly and do their work asynchronously: ingest
+ * runs right after a webhook is acknowledged and must not be held up by a
+ * model call or a chat send.
+ */
+export interface WorkflowHooks {
+    /** A finalized utterance was stored. Partial transcripts never reach this. */
+    utteranceAdded(incidentId: string, utterance: Utterance): void;
+    /** A human participant joined (never called for this app's own bot). */
+    participantJoined(incidentId: string, participant: Participant): void;
+    /** A participant left. */
+    participantLeft(incidentId: string, participant: Participant): void;
+    /** Someone typed in the meeting chat. */
+    chatReceived(incidentId: string, message: ChatMessage): void;
+    /** The incident moved to a new capture state. */
+    stateChanged(incidentId: string, incident: Incident): void;
+}
+
+/** Shared dependencies handed to each workflow module. */
+export interface WorkflowDeps {
+    store: IncidentStore;
+    bus: IncidentBus;
+    runtimes: RuntimeRegistry;
+}
