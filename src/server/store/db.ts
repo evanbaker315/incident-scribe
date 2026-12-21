@@ -22,7 +22,14 @@ export function openDatabase(filename: string): Db {
     // ON DELETE CASCADE to remove its transcript and derived records.
     db.pragma("foreign_keys = ON");
     db.exec(SCHEMA_SQL);
+    migrate(db);
     return db;
+}
+
+/** Columns added after the first release. Each runs once; see addColumnIfMissing. */
+function migrate(db: Db): void {
+    // Diagnostics: the incident state change a lifecycle webhook applied.
+    addColumnIfMissing(db, "webhook_events", "state_change", "TEXT");
 }
 
 /**

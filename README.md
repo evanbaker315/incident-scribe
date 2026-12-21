@@ -99,6 +99,24 @@ The webhook listener and the dashboard API are separate listeners on purpose. On
 
 `src/server/incidents/ports.ts` describes the interfaces between these steps.
 
+### Diagnostics: watch one event go through
+
+The **Diagnostics** tab on each incident (and the global `/diagnostics` page) shows the same journey for a real webhook, built from what the app stored along the way (`src/server/diagnostics/diagnostics.ts`):
+
+```
+transcript.data   msg_3NnT…   19:38:48
+  ✓ Signature verified      /webhooks/recall/realtime
+  ✓ Stored                  pending → processed, 1 attempt
+  ✓ Normalized              finalized utterance, J.L.
+  ✓ Added as U14            speech end → received: 1.1 s
+  ✓ Analyzed in batch #5    live, revision 5, claude-haiku-5-5, 2.9 s
+  ✓ Cited by timeline T6, action A3
+```
+
+It also lists every model call (purpose, model, latency, tokens, outcome; never the prompt), the speech-to-webhook latency (p50/p95), Recall's bot status history, signatures rejected per route, unmatched events, and the Create Bot request as a curl command with `$RECALL_API_KEY`, `$MEETING_URL` and `$PUBLIC_URL` placeholders.
+
+It is safe to screen-share by default: names become initials, transcript and chat text become word counts, meeting URLs keep only the host, the tunnel host is masked and pre-signed download URLs are removed (`src/server/recall/redact.ts`). **Reveal raw payload** shows one event's original body, only to a request from this machine (`?reveal=1`).
+
 ## Live mode on Google Meet
 
 ### 1. Recall.ai

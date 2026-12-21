@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import express, { type Express, type Request, type RequestHandler } from "express";
+import express, { type Express, type Request, type RequestHandler, type Router } from "express";
 import {
     type Capabilities,
     CreateIncidentRequestSchema,
@@ -46,6 +46,8 @@ export interface ApiDeps {
     manual?: Partial<ManualActions>;
     /** Built dashboard (dist/web). Served when it contains index.html. */
     dashboardDir?: string | null;
+    /** Extra route groups, e.g. diagnostics (http/diagnosticsRoutes.ts). */
+    routers?: Router[];
 }
 
 export function createApiApp(deps: ApiDeps): Express {
@@ -132,6 +134,8 @@ export function createApiApp(deps: ApiDeps): Express {
         res.status(204).end();
     });
 
+    for (const router of deps.routers ?? []) app.use(router);
+
     app.use("/api", (_req, res) => {
         sendError(res, 404, "not_found", "No such API route.");
     });
@@ -182,7 +186,7 @@ const localRequestsOnly: RequestHandler = (req, res, next) => {
 /** A Host header such as "localhost:5173": a loopback name, any port. */
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 
-function isLocalHost(host: string | undefined): boolean {
+export function isLocalHost(host: string | undefined): boolean {
     return host !== undefined && LOCAL_HOST.test(host);
 }
 

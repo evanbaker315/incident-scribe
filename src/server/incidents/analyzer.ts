@@ -1,7 +1,7 @@
 import { ZodError } from "zod";
 import type { AnalysisStatus } from "../../shared/domain";
 import { isoNow, type TimerHandle } from "../lib/clock";
-import { LlmError, type AnalysisProposal, type AnalyzeInput } from "../llm/provider";
+import { LlmError, type AnalysisProposal, type AnalyzeInput, type CallInfo } from "../llm/provider";
 import { AnalysisProposalSchema, describeRejection, guardProposal } from "./guards";
 import type { WorkflowDeps } from "./ports";
 import { reduceAnalysis } from "./reducer";
@@ -321,11 +321,14 @@ export class Analyzer {
         const range = batch.length === 1 ? batch[0].id : `${batch[0].id}-${last.id}`;
         let proposal: AnalysisProposal | null = null;
         let lastError: unknown = null;
+        // Filled in by the provider (token usage) and the diagnostics recorder
+        // (the stored model call), so the batch can point at the call behind it.
+        const call: CallInfo = {};
         // One immediate retry: most failures here are transient (a 529, a
         // dropped connection, an occasional malformed reply).
         for (let attempt = 0; attempt < 2 && !proposal; attempt++) {
             try {
-                const raw = await llm.analyze(input);
+                const raw = await llm.analyze(input, call);
                 proposal = AnalysisProposalSchema.parse(raw);
             } catch (error) {
                 lastError = error;
@@ -358,15 +361,22 @@ export class Analyzer {
             actions,
             situation,
         });
-        const commit = reduceAnalysis({
-            incidentId,
-            cursorSeq: last.seq,
-            now: isoNow(runtime.scheduler),
-            accepted,
-            timeline,
-            actions,
-            utterances: citable,
-        });
+        const commit = {
+            ...reduceAnalysis({
+                incidentId,
+                cursorSeq: last.seq,
+                now: isoNow(runtime.scheduler),
+                accepted,
+                timeline,
+                actions,
+                utterances: citable,
+            }),
+            batch: {
+                kind: "live" as const,
+                utteranceIds: batch.map((u) => u.id),
+                modelCallId: call.modelCallId ?? null,
+            },
+        };
 
         let updated: AnalysisStatus;
         try {

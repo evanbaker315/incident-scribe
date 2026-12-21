@@ -20,6 +20,7 @@ import {
     type ActionProposal,
     type AnalysisProposal,
     type AnalyzeInput,
+    type CallInfo,
     type LlmProvider,
     type PostmortemInput,
     type PostmortemNarrative,
@@ -239,9 +240,9 @@ export class AnthropicProvider implements LlmProvider {
         });
     }
 
-    async analyze(input: AnalyzeInput): Promise<AnalysisProposal> {
+    async analyze(input: AnalyzeInput, info?: CallInfo): Promise<AnalysisProposal> {
         const format = zodOutputFormat(WireAnalysisSchema);
-        const message = await this.call("analysis", () =>
+        const message = await this.call("analysis", info, () =>
             // messages.create() rather than messages.parse(): parse() validates
             // the JSON inside the same promise, so a reply truncated by
             // max_tokens would surface as a generic parse error before we could
@@ -262,7 +263,11 @@ export class AnthropicProvider implements LlmProvider {
         } catch {
             // The SDK's message includes zod issue paths, which are safe, but
             // keep ours generic so nothing from the model's output leaks into logs.
-            throw new LlmError("analysis output did not match the expected schema", false);
+            throw new LlmError(
+                "analysis output did not match the expected schema",
+                false,
+                "schema",
+            );
         }
         const { proposal, dropped } = toProposal(wire);
         if (dropped > 0) {
@@ -271,9 +276,12 @@ export class AnthropicProvider implements LlmProvider {
         return proposal;
     }
 
-    async writePostmortemNarrative(input: PostmortemInput): Promise<PostmortemNarrative> {
+    async writePostmortemNarrative(
+        input: PostmortemInput,
+        info?: CallInfo,
+    ): Promise<PostmortemNarrative> {
         const format = zodOutputFormat(WireNarrativeSchema);
-        const message = await this.call("postmortem narrative", () =>
+        const message = await this.call("postmortem narrative", info, () =>
             this.client.messages.create({
                 model: this.model,
                 max_tokens: NARRATIVE_MAX_TOKENS,
@@ -286,12 +294,16 @@ export class AnthropicProvider implements LlmProvider {
         try {
             return format.parse(text);
         } catch {
-            throw new LlmError("postmortem narrative did not match the expected schema", false);
+            throw new LlmError(
+                "postmortem narrative did not match the expected schema",
+                false,
+                "schema",
+            );
         }
     }
 
-    async answerQuestion(input: QuestionInput): Promise<string> {
-        const message = await this.call("question answer", () =>
+    async answerQuestion(input: QuestionInput, info?: CallInfo): Promise<string> {
+        const message = await this.call("question answer", info, () =>
             this.client.messages.create({
                 model: this.model,
                 max_tokens: ANSWER_MAX_TOKENS,
@@ -309,7 +321,7 @@ export class AnthropicProvider implements LlmProvider {
      * the first batch.
      */
     async ping(timeoutMs: number): Promise<void> {
-        await this.call("health check", () =>
+        await this.call("health check", undefined, () =>
             this.client.messages.create(
                 {
                     model: this.model,
@@ -326,10 +338,18 @@ export class AnthropicProvider implements LlmProvider {
 
     private async call(
         what: string,
+        info: CallInfo | undefined,
         request: () => Promise<Anthropic.Message>,
     ): Promise<Anthropic.Message> {
         try {
-            return await request();
+            const message = await request();
+            // Usage is reported even when the reply turns out to be unusable
+            // (a refusal or a cut-off answer), so record it before any checks.
+            if (info && message.usage) {
+                info.inputTokens = message.usage.input_tokens;
+                info.outputTokens = message.usage.output_tokens;
+            }
+            return message;
         } catch (error) {
             throw toLlmError(error, what);
         }
@@ -346,17 +366,22 @@ function finalText(message: Anthropic.Message, what: string): string {
         throw new LlmError(
             `${what}: the model declined the request (category: ${category})`,
             false,
+            "refusal",
         );
     }
     if (message.stop_reason === "max_tokens") {
-        throw new LlmError(`${what}: the reply was cut off at the output token limit`, true);
+        throw new LlmError(
+            `${what}: the reply was cut off at the output token limit`,
+            true,
+            "max_tokens",
+        );
     }
     const text = message.content
         .filter((block): block is Anthropic.TextBlock => block.type === "text")
         .map((block) => block.text)
         .join("");
     if (text.trim() === "") {
-        throw new LlmError(`${what}: the model returned no text`, true);
+        throw new LlmError(`${what}: the model returned no text`, true, "empty_reply");
     }
     return text;
 }
@@ -367,30 +392,46 @@ export function toLlmError(error: unknown, what: string): LlmError {
         return error;
     }
     if (error instanceof Anthropic.APIConnectionTimeoutError) {
-        return new LlmError(`${what}: the request timed out`, true);
+        return new LlmError(`${what}: the request timed out`, true, "timeout");
     }
     if (error instanceof Anthropic.APIConnectionError) {
-        return new LlmError(`${what}: could not reach the Anthropic API`, true);
+        return new LlmError(`${what}: could not reach the Anthropic API`, true, "connection");
     }
     if (error instanceof Anthropic.AuthenticationError) {
-        return new LlmError(`${what}: authentication failed (check ANTHROPIC_API_KEY)`, false);
+        return new LlmError(
+            `${what}: authentication failed (check ANTHROPIC_API_KEY)`,
+            false,
+            "authentication",
+        );
     }
     if (error instanceof Anthropic.PermissionDeniedError) {
-        return new LlmError(`${what}: the API key does not have access (HTTP 403)`, false);
+        return new LlmError(
+            `${what}: the API key does not have access (HTTP 403)`,
+            false,
+            "permission",
+        );
     }
     if (error instanceof Anthropic.NotFoundError) {
-        return new LlmError(`${what}: model or endpoint not found (HTTP 404)`, false);
+        return new LlmError(`${what}: model or endpoint not found (HTTP 404)`, false, "not_found");
     }
     if (error instanceof Anthropic.RateLimitError) {
-        return new LlmError(`${what}: rate limited (HTTP 429)`, true);
+        return new LlmError(`${what}: rate limited (HTTP 429)`, true, "rate_limited");
     }
     if (error instanceof Anthropic.BadRequestError) {
-        return new LlmError(`${what}: the API rejected the request (HTTP 400)`, false);
+        return new LlmError(
+            `${what}: the API rejected the request (HTTP 400)`,
+            false,
+            "bad_request",
+        );
     }
     if (error instanceof Anthropic.APIError) {
         const status = error.status;
         const retryable = status === undefined || status === 408 || status === 409 || status >= 500;
-        return new LlmError(`${what}: API error (HTTP ${status ?? "unknown"})`, retryable);
+        return new LlmError(
+            `${what}: API error (HTTP ${status ?? "unknown"})`,
+            retryable,
+            "api_error",
+        );
     }
     return new LlmError(`${what}: unexpected error`, false);
 }

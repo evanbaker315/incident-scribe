@@ -109,8 +109,20 @@ export class WebhookEventStore {
             .run(webhookId);
     }
 
-    markProcessed(webhookId: string, incidentId: string | null, at: string): void {
+    /**
+     * @param stateChange for diagnostics: the incident state change this event
+     *   applied, e.g. "joining → waiting_room". null when it changed nothing.
+     */
+    markProcessed(
+        webhookId: string,
+        incidentId: string | null,
+        at: string,
+        stateChange: string | null = null,
+    ): void {
         this.setStatus(webhookId, "processed", { incidentId, at, error: null });
+        this.db
+            .prepare("UPDATE webhook_events SET state_change = ? WHERE webhook_id = ?")
+            .run(stateChange, webhookId);
     }
 
     markUnmatched(webhookId: string, reason: string, at: string): void {
