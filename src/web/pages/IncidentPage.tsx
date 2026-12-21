@@ -19,7 +19,7 @@ export function IncidentPage() {
 }
 
 function IncidentWorkspace({ id }: { id: string }) {
-    const { snapshot, error, stream } = useIncident(id);
+    const { snapshot, error, stream, captions } = useIncident(id);
     const [selectedKey, setSelectedKey] = useState<EvidenceKey | null>(null);
     // Which column a phone shows. Wider screens show all three and ignore it.
     const [column, setColumn] = useState<Column>("timeline");
@@ -90,6 +90,8 @@ function IncidentWorkspace({ id }: { id: string }) {
                             highlight={highlight}
                             onClearHighlight={() => setSelectedKey(null)}
                             emptyMessage={transcriptEmptyMessage(snapshot)}
+                            captions={captions}
+                            live={snapshot.incident.state === "recording"}
                         />
                     </div>
                 </div>

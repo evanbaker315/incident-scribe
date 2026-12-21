@@ -128,6 +128,47 @@ describe("useIncident stream", () => {
         expect(FakeEventSource.instances).toHaveLength(4);
     });
 
+    it("keeps captions out of the snapshot, one update per frame, dropped on disconnect", async () => {
+        vi.stubGlobal("requestAnimationFrame", (flush: () => void) => setTimeout(flush, 16));
+        vi.stubGlobal("cancelAnimationFrame", (frame: number) => clearTimeout(frame));
+        const captions = () => react.values[3] as { key: string; text: string }[];
+        const send = (event: unknown) =>
+            latestSource().onmessage?.({ data: JSON.stringify(event) } as MessageEvent<string>);
+        const caption = (text: string) => ({
+            type: "caption",
+            caption: {
+                key: "100@4",
+                participantId: "100",
+                speaker: "Jordan Lee",
+                text,
+                startOffsetSec: 4,
+                at: "2026-12-21T17:00:00.000Z",
+            },
+        });
+
+        useIncident("inc1");
+        latestSource().open();
+        send(caption("we"));
+        send(caption("we are"));
+        send(caption("we are investigating"));
+        expect(captions()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(16);
+        expect(captions().map((c) => c.text)).toEqual(["we are investigating"]);
+
+        // The final line replaces it: the clear is applied at once.
+        send({ type: "caption_clear", key: "100@4" });
+        expect(captions()).toEqual([]);
+
+        // A dropped stream drops captions too, including one not yet drawn.
+        send(caption("rolling"));
+        await vi.advanceTimersByTimeAsync(16);
+        send(caption("rolling back"));
+        latestSource().failForGood();
+        await vi.advanceTimersByTimeAsync(16);
+        expect(captions()).toEqual([]);
+        expect(react.values[0]).toBeNull(); // never part of the snapshot
+    });
+
     it("caps the delay at 10 s and stops retrying once the page is left", async () => {
         useIncident("inc1");
         for (const delay of [1_000, 2_000, 5_000, 10_000, 10_000]) {
