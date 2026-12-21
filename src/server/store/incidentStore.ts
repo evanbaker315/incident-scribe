@@ -835,6 +835,7 @@ export class SqliteIncidentStore implements IncidentStore {
                 postmortem: this.getLatestPostmortem(incidentId),
                 activity: this.listActivity(incidentId),
                 analysis: this.getAnalysisStatus(incidentId),
+                reconciliation: this.getReconciliation(incidentId),
             };
         })();
     }

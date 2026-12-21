@@ -6,6 +6,7 @@ import { ActionsPanel } from "../components/workspace/ActionsPanel";
 import { ActivityPanel } from "../components/workspace/ActivityPanel";
 import { IncidentHeader } from "../components/workspace/IncidentHeader";
 import { Notices } from "../components/workspace/Notices";
+import { ReconciliationPanel } from "../components/workspace/Reconciliation";
 import { SituationPanel } from "../components/workspace/SituationPanel";
 import { TimelinePanel } from "../components/workspace/TimelinePanel";
 import { TranscriptPanel } from "../components/workspace/TranscriptPanel";
@@ -76,6 +77,7 @@ function IncidentWorkspace({ id }: { id: string }) {
                             analysisMode={analysisMode}
                             {...selection}
                         />
+                        <ReconciliationPanel snapshot={snapshot} />
                     </div>
                     <div className="column column-timeline" id="column-timeline">
                         <TimelinePanel

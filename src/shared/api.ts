@@ -98,6 +98,12 @@ export const IncidentSnapshotSchema = z.object({
     postmortem: PostmortemSchema.nullable(),
     activity: z.array(ActivityItemSchema),
     analysis: AnalysisStatusSchema,
+    /**
+     * The last post-call transcript reconciliation, if one ran. Optional so
+     * older clients and fixtures keep working. (Lazy: the schema is defined
+     * further down with the diagnostics types.)
+     */
+    reconciliation: z.lazy(() => ReconciliationSummarySchema.nullable()).optional(),
 });
 export type IncidentSnapshot = z.infer<typeof IncidentSnapshotSchema>;
 

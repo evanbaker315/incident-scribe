@@ -103,6 +103,12 @@ export function useIncident(id: string): IncidentState {
                 } else {
                     setSnapshot((current) => current && applyStreamEvent(current, event));
                 }
+                // A rebuild after transcript recovery retires the old action
+                // items, and events only carry rows that still exist, so
+                // reload the whole record once instead of merging.
+                if (event.type === "reconciliation" && event.reconciliation.rebuilt) {
+                    void loadSnapshot();
+                }
             };
 
             return next;

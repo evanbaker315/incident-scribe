@@ -2607,3 +2607,83 @@ fieldset:disabled .segment input {
 .strip-bottom .participants {
     min-width: 11rem;
 }
+
+/* ---------- Transcript reconciliation ---------- */
+
+.pill-recovered {
+    height: 20px;
+    padding: 0 8px;
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+}
+
+.utterance .pill-recovered {
+    margin: 4px 0 2px;
+}
+
+.reconciliation-note {
+    font-size: var(--text-sm);
+}
+
+.reconciliation-counts {
+    margin: 0;
+}
+
+.reconciliation-counts > div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: 8px 0;
+    border-top: 1px solid var(--line-soft);
+    font-size: var(--text-sm);
+}
+
+.reconciliation-counts > div:first-child {
+    border-top: 0;
+}
+
+.reconciliation-counts dt {
+    color: var(--muted);
+}
+
+.reconciliation-counts dd {
+    margin: 0;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.reconciliation-recovered dd {
+    font-weight: 600;
+}
+
+.reconciliation-checks {
+    display: grid;
+    gap: 6px;
+    margin-top: var(--space-2);
+    padding: 0;
+    list-style: none;
+}
+
+.reconciliation-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: var(--text-sm);
+}
+
+.reconciliation-check .icon {
+    flex: none;
+    margin-top: 3px;
+}
+
+.reconciliation-check.is-done {
+    color: var(--success-ink);
+}
+
+.reconciliation-check.is-warn {
+    color: var(--warn-ink);
+}
+
+.reconciliation-check.is-pending {
+    color: var(--muted);
+}
