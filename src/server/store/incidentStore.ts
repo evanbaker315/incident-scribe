@@ -38,6 +38,8 @@ export interface NewIncident {
     mode: IncidentMode;
     autoCatchup: boolean;
     analysisMode: AnalysisMode;
+    /** Per-incident opt-in for Slack and Discord posts. Defaults to both off. */
+    outputs?: { slack: boolean; discord: boolean };
 }
 
 export interface NewUtterance {
@@ -96,8 +98,8 @@ export class SqliteIncidentStore implements IncidentStore {
         this.db
             .prepare(
                 `INSERT INTO incidents (id, title, service, severity, meeting_url, mode, state,
-                    auto_catchup, analysis_mode, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 'created', ?, ?, ?)`,
+                    auto_catchup, analysis_mode, created_at, post_to_slack, post_to_discord)
+                 VALUES (?, ?, ?, ?, ?, ?, 'created', ?, ?, ?, ?, ?)`,
             )
             .run(
                 id,
@@ -109,6 +111,8 @@ export class SqliteIncidentStore implements IncidentStore {
                 input.autoCatchup ? 1 : 0,
                 input.analysisMode,
                 this.isoNow(id),
+                input.outputs?.slack ? 1 : 0,
+                input.outputs?.discord ? 1 : 0,
             );
         return this.requireIncident(id);
     }
@@ -161,6 +165,12 @@ export class SqliteIncidentStore implements IncidentStore {
         const values: unknown[] = [];
         for (const [key, value] of Object.entries(patch)) {
             if (value === undefined) continue;
+            if (key === "outputs") {
+                const outputs = value as NonNullable<Incident["outputs"]>;
+                sets.push("post_to_slack = ?", "post_to_discord = ?");
+                values.push(outputs.slack ? 1 : 0, outputs.discord ? 1 : 0);
+                continue;
+            }
             const column = INCIDENT_COLUMNS[key as keyof typeof INCIDENT_COLUMNS];
             if (!column) throw new Error(`updateIncident: unknown field ${key}`);
             sets.push(`${column} = ?`);
@@ -779,8 +789,9 @@ export class SqliteIncidentStore implements IncidentStore {
 // Row types and mapping between snake_case columns and the domain types
 // ---------------------------------------------------------------------------
 
-// `retention` and `outputs` are added with their features (ZDR, external
-// outputs); until then they are not stored and read back as missing.
+// `retention` is added with its feature (ZDR); until then it is not stored and
+// reads back as missing. `outputs` spans two columns and is handled in
+// updateIncident.
 const INCIDENT_COLUMNS: Record<keyof Omit<Incident, "id" | "retention" | "outputs">, string> = {
     title: "title",
     service: "service",
@@ -812,6 +823,8 @@ interface IncidentRow {
     created_at: string;
     recording_started_at: string | null;
     ended_at: string | null;
+    post_to_slack: number;
+    post_to_discord: number;
 }
 
 function toIncident(row: IncidentRow): Incident {
@@ -830,6 +843,7 @@ function toIncident(row: IncidentRow): Incident {
         createdAt: row.created_at,
         recordingStartedAt: row.recording_started_at,
         endedAt: row.ended_at,
+        outputs: { slack: row.post_to_slack === 1, discord: row.post_to_discord === 1 },
     };
 }
 

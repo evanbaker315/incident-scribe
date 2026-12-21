@@ -36,6 +36,9 @@ function migrate(db: Db): void {
     addColumnIfMissing(db, "postmortems", "source", "TEXT NOT NULL DEFAULT 'generated'");
     addColumnIfMissing(db, "postmortems", "based_on_revision", "INTEGER");
     addColumnIfMissing(db, "postmortems", "edited_at", "TEXT");
+    // Per-incident opt-in for Slack and Discord posts (off for older incidents).
+    addColumnIfMissing(db, "incidents", "post_to_slack", "INTEGER NOT NULL DEFAULT 0");
+    addColumnIfMissing(db, "incidents", "post_to_discord", "INTEGER NOT NULL DEFAULT 0");
 }
 
 /**

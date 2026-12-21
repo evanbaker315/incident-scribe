@@ -72,6 +72,8 @@ export const CapabilitiesSchema = z.object({
         .object({
             slack: z.object({ configured: z.boolean(), label: z.string().nullable() }),
             discord: z.object({ configured: z.boolean(), label: z.string().nullable() }),
+            /** REPLAY_SEND_OUTPUTS=1 and a target is configured: the simulation will post. */
+            replaySendsOutputs: z.boolean().optional(),
         })
         .optional(),
     llm: z.object({
@@ -189,6 +191,11 @@ export const ModelCallSummarySchema = z.object({
 });
 export type ModelCallSummary = z.infer<typeof ModelCallSummarySchema>;
 
+// External outputs (Slack, Discord). Best-effort delivery, never exactly-once.
+//
+//   GET  /api/incidents/:id/outputs                 -> OutputDeliverySummary[]
+//   POST /api/incidents/:id/outputs/postmortem      -> OutputDeliverySummary[] ("Post postmortem again")
+//   POST /api/output-deliveries/:deliveryId/resend  -> OutputDeliverySummary   ("Send again"; failed or ambiguous only)
 export const OutputDeliverySummarySchema = z.object({
     id: z.number().int(),
     incidentId: z.string(),

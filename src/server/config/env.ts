@@ -16,6 +16,18 @@ const optional = z.preprocess(
     z.string().trim().optional(),
 );
 
+// An http(s) URL. The value is never echoed in a validation error.
+const webhookUrl = z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z
+        .string()
+        .trim()
+        .refine((value) => URL.canParse(value) && /^https?:$/.test(new URL(value).protocol), {
+            message: "must be an http(s) URL",
+        })
+        .optional(),
+);
+
 const port = (fallback: number) => z.coerce.number().int().min(1).max(65535).default(fallback);
 
 const EnvSchema = z.object({
@@ -47,6 +59,19 @@ const EnvSchema = z.object({
         .number()
         .positive()
         .default(24 * 7),
+    // Optional external outputs. The webhook URLs are secrets: anyone holding
+    // one can post to the channel. They are never logged or sent to the browser;
+    // only the labels (e.g. "#incidents-test") are shown.
+    SLACK_WEBHOOK_URL: webhookUrl,
+    DISCORD_WEBHOOK_URL: webhookUrl,
+    SLACK_LABEL: optional,
+    DISCORD_LABEL: optional,
+    // Replay sends nothing anywhere unless this is 1. Then its posts are
+    // prefixed "[Simulated]".
+    REPLAY_SEND_OUTPUTS: z.preprocess(
+        (value) => (typeof value === "string" ? value.trim() === "1" : value),
+        z.boolean().default(false),
+    ),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

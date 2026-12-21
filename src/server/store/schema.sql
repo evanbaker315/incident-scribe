@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS incidents (
     analysis_cursor_seq  INTEGER NOT NULL DEFAULT 0,
     analysis_revision    INTEGER NOT NULL DEFAULT 0,
     analysis_error       TEXT
+    -- Added later by addColumnIfMissing (db.ts), so databases from earlier
+    -- versions keep working:
+    --   post_to_slack, post_to_discord   per-incident opt-in for external outputs
 );
 
 -- Every verified webhook, stored before it is acknowledged.
@@ -211,3 +214,27 @@ CREATE TABLE IF NOT EXISTS signature_rejections (
     count       INTEGER NOT NULL DEFAULT 0,
     last_at     TEXT
 );
+-- External posts (Slack, Discord). One row per message the app decided to send.
+-- delivery_key is {incidentId}:{target}:{event}:{sourceId}, so a repeated app
+-- event (a retried webhook, a regenerated postmortem) can never queue a second
+-- send. That deduplicates the app's own decisions only: delivery itself is
+-- best-effort, never exactly-once.
+--   pending    being sent, or waiting to retry after a 429 or 5xx
+--   delivered  the destination answered 2xx
+--   failed     the destination refused it, or retries ran out
+--   ambiguous  the request went out but no answer came back, so it may or may
+--              not have been posted. Never retried automatically.
+CREATE TABLE IF NOT EXISTS output_deliveries (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id  TEXT NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+    target       TEXT NOT NULL,                      -- slack | discord
+    event        TEXT NOT NULL,                      -- recording_started | catchup | postmortem
+    delivery_key TEXT NOT NULL UNIQUE,
+    payload      TEXT NOT NULL,                      -- the rendered request body (JSON), resent as is
+    status       TEXT NOT NULL,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    last_error   TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS output_deliveries_by_incident ON output_deliveries (incident_id, id);
