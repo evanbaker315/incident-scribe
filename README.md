@@ -31,7 +31,7 @@ npm run dev
 
 Open http://localhost:5173 and click **Run simulated incident**. A fictional payments-API outage plays out in under a minute: three responders talk, a timeline builds up, a late joiner gets a catch-up, and a postmortem draft appears when the call ends.
 
-The simulation is clearly labeled and sends nothing anywhere. It feeds Recall-shaped webhook payloads through the same normalization and ingest code as a live call, with a deterministic mock model and simulated time. See [Replay mode](#replay-mode).
+The simulation is clearly labeled and sends nothing anywhere (unless you opt in with `REPLAY_SEND_OUTPUTS=1`). It feeds Recall-shaped webhook payloads through the same normalization and ingest code as a live call, with a deterministic mock model and simulated time. See [Replay mode](#replay-mode).
 
 When the call ends, the postmortem draft is written from the same evidence-linked record ([example](docs/postmortem.png)).
 
@@ -96,6 +96,7 @@ The webhook listener and the dashboard API are separate listeners on purpose. On
 | 7. Push the change to the dashboard | `src/server/http/sse.ts`, `src/web/data/useIncident.ts` |
 | 8. Brief a late joiner in meeting chat | `src/server/incidents/catchup.ts` |
 | 9. Write the postmortem when the call ends | `src/server/incidents/finalize.ts`, `src/server/incidents/postmortem.ts` |
+| 10. Optionally mirror updates to Slack or Discord | `src/server/outputs/service.ts` |
 
 `src/server/incidents/ports.ts` describes the interfaces between these steps.
 
@@ -133,6 +134,7 @@ cp .env.example .env
 | `PUBLIC_URL` | `https://<your-static-domain>` (no trailing slash) |
 | `ANTHROPIC_API_KEY` | For incident analysis. Without it, live calls run in transcript-only mode |
 | `LLM_MODEL` | Default `claude-haiku-5-5` |
+| `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL` | Optional. See [Slack and Discord](#slack-and-discord-optional) |
 
 ### 4. Run a call
 
@@ -158,6 +160,20 @@ npm run speaker -- https://meet.google.com/abc-defg-hij "Alex Kim" "Hi, this is 
 ```
 
 Admit each speaker bot from the Meet lobby. Speaker bots are billed like any other bot and store nothing (`retention: null`).
+
+### Slack and Discord (optional)
+
+Set `SLACK_WEBHOOK_URL` (a Slack [incoming webhook](https://api.slack.com/messaging/webhooks)) and/or `DISCORD_WEBHOOK_URL` (a Discord channel webhook), plus optional `SLACK_LABEL` / `DISCORD_LABEL` such as `#incidents-test`. **New incident** then offers two checkboxes, both unchecked: each incident opts in separately. For an incident that opted in, `src/server/outputs/service.ts` listens to the same workflow hooks as the other modules and posts:
+
+1. **Recording started** (`stateChanged` to `recording`).
+2. **Each catch-up** Recall accepted for meeting chat (`catchupSent`). A failed chat send is never mirrored.
+3. **The postmortem draft, once**: the first complete, model-generated revision (`postmortemSaved`). Regenerations and edits are not reposted; **Post postmortem again** does that on request.
+
+Meeting text is untrusted, so mentions are defused before posting: Slack text is escaped (`&`, `<`, `>`), `@here` / `@channel` / `@everyone` are broken with a zero-width space, and the request sets `parse: "none"`; Discord gets `allowed_mentions: {parse: []}`, the same `@everyone` / `@here` treatment, and escaped Markdown links. Text is trimmed to each platform's limits.
+
+**Delivery is best-effort, not exactly-once.** Each decision to post is stored in `output_deliveries` under a unique key (`{incidentId}:{target}:{event}:{sourceId}`), so a repeated app event (a retried webhook, a regenerated report) never sends twice. A 429 or 5xx is retried up to three times, honoring `Retry-After`. But if the request went out and no response came back, the app can't know whether it was posted: the delivery is marked **ambiguous**, is not retried automatically, and can be sent again by hand (which may duplicate it). Failures and ambiguous deliveries also appear in the incident's activity.
+
+The webhook URLs are secrets: anyone holding one can post to the channel. They are never logged, never returned by the API (`/api/health` reports only whether each target is configured and its label), and error text from Slack or Discord is scrubbed of them.
 
 ## Design decisions
 
@@ -185,6 +201,8 @@ Admit each speaker bot from the Meet lobby. Speaker bots are billed like any oth
 - a virtual clock, so batching, catch-up timing and finalization behave as they would in a real call;
 - a deterministic mock model (`src/server/llm/mock.ts`);
 - a chat sender that records messages as "simulated" instead of sending them.
+
+Replay posts nothing to Slack or Discord, even when they are configured, unless you set `REPLAY_SEND_OUTPUTS=1`. Then every configured target gets the simulation's updates, each prefixed "[Simulated]".
 
 Signature verification is not part of the replay path; it has its own tests.
 
@@ -214,7 +232,7 @@ Use fictional incidents and get consent from everyone on a test call.
 
 - **Another model provider:** implement `LlmProvider` in `src/server/llm/provider.ts` and return it from `src/server/llm/index.ts`.
 - **Another trigger:** start incidents from PagerDuty or Slack by calling the same function the "New incident" form uses (`lifecycle.ts`).
-- **Another output:** post the catch-up or postmortem to Slack by subscribing to the same workflow hooks as `catchup.ts`.
+- **Another output:** implement `OutputTarget` in `src/server/outputs/target.ts` (see `slack.ts` and `discord.ts`) and add it in `createOutputTargets()`.
 - **Another store:** `IncidentStore` in `ports.ts` is the only interface the workflow depends on.
 
 ## Development
