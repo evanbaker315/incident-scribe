@@ -510,3 +510,29 @@ describe("reconciliation and the finalizer", () => {
         expect(events).toContain("reconciliation");
     });
 });
+
+describe("a lost line that arrives live during the rebuild", () => {
+    it("is not inserted a second time as recovered", async () => {
+        const { h, analyzer, source } = setup();
+        await analyzer.drain("inc1", 60_000);
+        // Stands in for the analyzer: Recall's retry delivers the lost line
+        // live while the rebuild waits for analysis to pause.
+        const rebuilder = {
+            async rebuildAfter(_incidentId: string, change: () => void | Promise<void>) {
+                live(h, "Sam", CONFIRMED, 120);
+                await change();
+                return {
+                    status: "rebuilt" as const,
+                    analysis: h.store.getAnalysisStatus("inc1"),
+                };
+            },
+        };
+        const reconciler = new Reconciler({ ...h.deps, store: h.store }, source, rebuilder);
+
+        const summary = await reconciler.reconcile("inc1", REF);
+
+        expect(summary).toMatchObject({ status: "done", recovered: 0, possibleDuplicates: 1 });
+        const confirmedLines = h.store.listUtterances("inc1").filter((u) => u.text === CONFIRMED);
+        expect(confirmedLines.map((u) => u.source)).toEqual(["live"]);
+    });
+});

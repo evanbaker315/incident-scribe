@@ -6,7 +6,7 @@ import type {
     Postmortem,
     Utterance,
 } from "../../shared/domain";
-import type { TranscriptRef, WorkflowHooks } from "./ports";
+import type { JoinInfo, TranscriptRef, WorkflowHooks } from "./ports";
 
 /**
  * Fans workflow notifications out to every module that cares (analyzer,
@@ -31,8 +31,8 @@ export class HookHub implements WorkflowHooks {
         this.emit("utteranceAdded", (l) => l.utteranceAdded?.(incidentId, utterance));
     }
 
-    participantJoined(incidentId: string, participant: Participant): void {
-        this.emit("participantJoined", (l) => l.participantJoined?.(incidentId, participant));
+    participantJoined(incidentId: string, participant: Participant, join?: JoinInfo): void {
+        this.emit("participantJoined", (l) => l.participantJoined?.(incidentId, participant, join));
     }
 
     participantLeft(incidentId: string, participant: Participant): void {

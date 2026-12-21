@@ -305,7 +305,16 @@ export class SqliteIncidentStore implements IncidentStore {
     // -----------------------------------------------------------------------
 
     /** changed=false when the participant was already present (a repeat of the same join). */
-    recordJoin(incidentId: string, input: ParticipantInput): WriteResult<Participant> {
+    /**
+     * changed=false when the participant was already present (a repeat of the
+     * same join). rejoined=true when this person was in the call before: Meet
+     * sometimes keeps the participant ID on a rejoin and sometimes issues a new
+     * one, so a returning ID and a known stable ID both count.
+     */
+    recordJoin(
+        incidentId: string,
+        input: ParticipantInput,
+    ): WriteResult<Participant> & { rejoined: boolean } {
         return this.db.transaction(() => {
             const existing = this.getParticipant(incidentId, input.id);
             if (existing && existing.leftAt === null) {
@@ -314,8 +323,20 @@ export class SqliteIncidentStore implements IncidentStore {
                         "UPDATE participants SET name = ?, is_host = ? WHERE incident_id = ? AND id = ?",
                     )
                     .run(input.name, input.isHost ? 1 : 0, incidentId, input.id);
-                return { value: this.requireParticipant(incidentId, input.id), changed: false };
+                return {
+                    value: this.requireParticipant(incidentId, input.id),
+                    changed: false,
+                    rejoined: false,
+                };
             }
+            const sameUserEarlier =
+                input.stableId !== null &&
+                this.db
+                    .prepare(
+                        "SELECT 1 FROM participants WHERE incident_id = ? AND stable_id = ? AND id != ?",
+                    )
+                    .get(incidentId, input.stableId, input.id) !== undefined;
+            const rejoined = existing !== null || sameUserEarlier;
             this.db
                 .prepare(
                     `INSERT INTO participants (incident_id, id, stable_id, name, is_host, is_bot, joined_at, left_at)
@@ -333,7 +354,11 @@ export class SqliteIncidentStore implements IncidentStore {
                     input.isBot ? 1 : 0,
                     input.at,
                 );
-            return { value: this.requireParticipant(incidentId, input.id), changed: true };
+            return {
+                value: this.requireParticipant(incidentId, input.id),
+                changed: true,
+                rejoined,
+            };
         })();
     }
 
@@ -634,6 +659,25 @@ export class SqliteIncidentStore implements IncidentStore {
         this.db
             .prepare("UPDATE incidents SET reconciliation = ? WHERE id = ?")
             .run(JSON.stringify(summary), incidentId);
+    }
+
+    listIncidentsWithReconciliationRunning(): string[] {
+        const rows = this.db
+            .prepare(
+                "SELECT id FROM incidents WHERE json_extract(reconciliation, '$.status') = 'running'",
+            )
+            .all() as { id: string }[];
+        return rows.map((row) => row.id);
+    }
+
+    /** Lines filled in from Recall's stored transcript, oldest first. */
+    listRecoveredUtterances(incidentId: string): Utterance[] {
+        const rows = this.db
+            .prepare(
+                "SELECT * FROM utterances WHERE incident_id = ? AND source = 'recovered' ORDER BY seq",
+            )
+            .all(incidentId) as UtteranceRow[];
+        return rows.map(toUtterance);
     }
 
     // -----------------------------------------------------------------------

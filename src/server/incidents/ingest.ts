@@ -5,6 +5,7 @@ import type { ParticipantInput, SqliteIncidentStore } from "../store/incidentSto
 import type { CaptionService } from "./captions";
 import { applyBotStatus, recordActivity } from "./lifecycle";
 import type { RuntimeRegistry, WorkflowHooks } from "./ports";
+import { recoveredCopyOf } from "./transcriptMatch";
 
 /**
  * Step 2 of the flow: applies one normalized Recall event to an incident.
@@ -75,6 +76,27 @@ export class Ingest {
             return;
         }
 
+        const copy = recoveredCopyOf(
+            {
+                participantId: event.participant.id,
+                speaker: event.participant.name,
+                text: event.text,
+                startOffsetSec: event.startOffsetSec,
+                endOffsetSec: event.endOffsetSec,
+            },
+            this.deps.store.listRecoveredUtterances(incidentId),
+        );
+        if (copy) {
+            this.deps.captions.finalized(incidentId, event);
+            recordActivity(this.deps, {
+                incidentId,
+                level: "info",
+                source: "recall",
+                message: `A line from ${event.participant.name} arrived live after it had been recovered from Recall's stored transcript (${copy.id}). The recovered line was kept.`,
+            });
+            return;
+        }
+
         const { value: utterance, changed } = this.deps.store.addUtterance(incidentId, {
             sourceId,
             participantId: event.participant.id,
@@ -114,10 +136,10 @@ export class Ingest {
         const { store, hooks } = this.deps;
 
         if (event.action === "join") {
-            const { value, changed } = store.recordJoin(incidentId, input);
+            const { value, changed, rejoined } = store.recordJoin(incidentId, input);
             if (!changed) return;
             this.publishParticipants(incidentId);
-            if (!value.isBot) hooks.participantJoined(incidentId, value);
+            if (!value.isBot) hooks.participantJoined(incidentId, value, { rejoined });
         } else if (event.action === "leave") {
             const { value, changed } = store.recordLeave(incidentId, input);
             if (!changed) return;

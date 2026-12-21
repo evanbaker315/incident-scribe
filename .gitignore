@@ -35,3 +35,6 @@ INCIDENT_SCRIBE_PROJECT_BRIEF.md
 .claude/settings.local.json
 .DS_Store
 *.log
+
+# Agent worktrees created inside the checkout
+/.claude/worktrees/

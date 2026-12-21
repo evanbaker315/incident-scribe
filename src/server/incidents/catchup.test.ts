@@ -195,6 +195,13 @@ describe("decideCatchup", () => {
         ).toEqual({ action: "skip", reason: "already briefed before rejoining" });
     });
 
+    it("skips someone who was already in the call earlier, even if never briefed", () => {
+        expect(decideCatchup({ ...base, rejoined: true, nowMs: RECORDING_AT + 60_000 })).toEqual({
+            action: "skip",
+            reason: "rejoined the call",
+        });
+    });
+
     it("waits instead of skipping when the join comes before there is enough context", () => {
         expect(decideCatchup({ ...base, hasContext: false, nowMs: RECORDING_AT + 60_000 })).toEqual(
             { action: "wait_for_context" },

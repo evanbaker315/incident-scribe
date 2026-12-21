@@ -232,6 +232,8 @@ export const ReconciliationSummarySchema = z.object({
     rebuilt: z.boolean(),
     reason: z.string().nullable(),
     finishedAt: z.string().nullable(),
+    /** Recall's transcript ID, saved so a restart can resume a running job. */
+    transcriptId: z.string().nullable().optional(),
 });
 export type ReconciliationSummary = z.infer<typeof ReconciliationSummarySchema>;
 

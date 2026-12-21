@@ -4,7 +4,7 @@ import { isoNow, type Scheduler } from "../lib/clock";
 import type { StoredSegment } from "../recall/normalize";
 import type { RebuildOutcome } from "./analyzer";
 import type { IncidentStore, TranscriptRef, WorkflowDeps } from "./ports";
-import { compareWords, type SpeechRun } from "./transcriptMatch";
+import { compareWords, overlapsLine, type SpeechRun } from "./transcriptMatch";
 
 /**
  * Transcript reconciliation: after the call, fills in finalized lines that
@@ -56,6 +56,8 @@ export interface ReconcileStore extends IncidentStore {
     ): Utterance | null;
     getReconciliation(incidentId: string): ReconciliationSummary | null;
     saveReconciliation(incidentId: string, summary: ReconciliationSummary): void;
+    /** Incidents whose saved reconciliation summary still says "running". */
+    listIncidentsWithReconciliationRunning(): string[];
 }
 
 export interface ReconcilerDeps extends Omit<WorkflowDeps, "store"> {
@@ -82,6 +84,29 @@ export class Reconciler {
 
     isRunning(incidentId: string): boolean {
         return this.running.has(incidentId);
+    }
+
+    /**
+     * At startup: a reconciliation cut off by a restart is still saved as
+     * "running". Run it again from the saved transcript ID (a repeat inserts
+     * nothing it already inserted), or mark it failed if there is none.
+     */
+    resumeInterrupted(): void {
+        for (const incidentId of this.deps.store.listIncidentsWithReconciliationRunning()) {
+            const saved = this.deps.store.getReconciliation(incidentId);
+            const transcriptId = saved?.transcriptId ?? null;
+            if (transcriptId) {
+                this.transcriptDone(incidentId, { botId: null, transcriptId, recordingId: null });
+            } else {
+                this.publish(
+                    incidentId,
+                    this.summary(incidentId, {
+                        status: "failed",
+                        reason: "Interrupted by a restart. The live transcript is unchanged.",
+                    }),
+                );
+            }
+        }
     }
 
     /**
@@ -142,7 +167,9 @@ export class Reconciler {
             });
         }
 
-        this.publish(incidentId, this.summary(incidentId, { status: "running" }));
+        // The transcript ID is saved so a restart can resume the job.
+        const transcriptId = ref.transcriptId;
+        this.publish(incidentId, this.summary(incidentId, { status: "running", transcriptId }));
         const scheduler = this.deps.runtimes.get(incidentId).scheduler;
         let segments: StoredSegment[];
         try {
@@ -154,7 +181,7 @@ export class Reconciler {
                 "warn",
                 `Could not fetch Recall's stored transcript: ${reason}. The live transcript is unchanged.`,
             );
-            return this.summary(incidentId, { status: "failed", reason });
+            return this.summary(incidentId, { status: "failed", reason, transcriptId });
         }
 
         // Recall merges a speaker's turns into long segments, so the
@@ -162,6 +189,7 @@ export class Reconciler {
         const comparison = compareWords(segments, store.listUtterances(incidentId));
         const { missing, possibleDuplicates } = comparison;
         const counts = {
+            transcriptId,
             storedTranscript: comparison.storedRuns,
             storedWords: comparison.storedWords,
             possibleDuplicates,
@@ -171,9 +199,16 @@ export class Reconciler {
         }
 
         let recovered = 0;
+        let arrivedMeanwhile = 0;
         const outcome = await this.rebuilder.rebuildAfter(incidentId, () => {
             for (const run of missing) {
                 if (!store.getIncident(incidentId)) return;
+                // A Recall retry may have delivered the line live while the
+                // rebuild waited for analysis to pause.
+                if (overlapsLine(run, store.listUtterances(incidentId))) {
+                    arrivedMeanwhile++;
+                    continue;
+                }
                 const utterance = store.addRecoveredUtterance(incidentId, {
                     // Unique per transcript and position, so a repeat inserts nothing.
                     sourceId: `recovered:${ref.transcriptId}:${run.position}`,
@@ -209,6 +244,7 @@ export class Reconciler {
         return this.summary(incidentId, {
             status: "done",
             ...counts,
+            possibleDuplicates: possibleDuplicates + arrivedMeanwhile,
             recovered,
             rebuilt: rebuilt && recovered > 0,
             reason,

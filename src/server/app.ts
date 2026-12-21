@@ -333,6 +333,9 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
             // Old webhook bodies, now and every hour after.
             payloadExpiry.runOnce();
             payloadExpiry.startHourly();
+            // Reconciliations cut off by the restart. Before the finalizer,
+            // which waits for a running one before writing the postmortem.
+            reconciler.resumeInterrupted();
             // Incidents whose postmortem was not written: the finalizer's wait
             // and its model call do not survive a restart, so start them over.
             for (const incident of store.listIncidentsInState("finalizing")) {

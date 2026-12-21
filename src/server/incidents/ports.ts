@@ -217,7 +217,7 @@ export interface WorkflowHooks {
     /** A finalized utterance was stored. Partial transcripts never reach this. */
     utteranceAdded(incidentId: string, utterance: Utterance): void;
     /** A human participant joined (never called for this app's own bot). */
-    participantJoined(incidentId: string, participant: Participant): void;
+    participantJoined(incidentId: string, participant: Participant, join?: JoinInfo): void;
     /** A participant left. */
     participantLeft(incidentId: string, participant: Participant): void;
     /** Someone typed in the meeting chat. */
@@ -232,6 +232,15 @@ export interface WorkflowHooks {
     reconciliationFinished(incidentId: string, summary: ReconciliationSummary): void;
     /** Recall finished its stored transcript of the call (transcript.done). */
     transcriptDone(incidentId: string, ref: TranscriptRef): void;
+}
+
+/** What ingest knows about a join beyond the participant itself. */
+export interface JoinInfo {
+    /**
+     * The person was already in this call earlier: the same participant ID
+     * came back, or the same signed-in user (stable ID) joined with a new one.
+     */
+    rejoined: boolean;
 }
 
 /** The Recall IDs carried by transcript.done. */

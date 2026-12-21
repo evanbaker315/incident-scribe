@@ -80,14 +80,7 @@ export function compareWords(segments: StoredSegment[], live: Utterance[]): Word
     const missing: SpeechRun[] = [];
     let possibleDuplicates = 0;
     for (const run of runsOf(placed, uncovered)) {
-        const overlapping = live.some((u) => {
-            if (!sameSpeaker(run.participantId, run.speaker, u)) return false;
-            const span = liveSpan(u);
-            return (
-                span === null || (run.startOffsetSec < span.end && span.start < run.endOffsetSec)
-            );
-        });
-        if (run.words.length < MIN_RUN_WORDS || overlapping) possibleDuplicates++;
+        if (run.words.length < MIN_RUN_WORDS || overlapsLine(run, live)) possibleDuplicates++;
         else missing.push(run);
     }
     missing.sort((a, b) => a.startOffsetSec - b.startOffsetSec);
@@ -97,6 +90,59 @@ export function compareWords(segments: StoredSegment[], live: Utterance[]): Word
         missing,
         possibleDuplicates,
     };
+}
+
+/**
+ * Whether a stored run overlaps, in time, any of these utterances from the
+ * same speaker. One person cannot say two things at once, so an overlap means
+ * the run is (at least partly) already in the transcript. An utterance that
+ * cannot be placed in time overlaps everything its speaker said.
+ */
+export function overlapsLine(
+    run: Pick<SpeechRun, "participantId" | "speaker" | "startOffsetSec" | "endOffsetSec">,
+    utterances: Utterance[],
+): boolean {
+    return utterances.some((u) => {
+        if (!sameSpeaker(run.participantId, run.speaker, u)) return false;
+        const span = liveSpan(u);
+        return span === null || (run.startOffsetSec < span.end && span.start < run.endOffsetSec);
+    });
+}
+
+/** A finalized live line, before it is stored. */
+export interface LiveLine {
+    participantId: string | null;
+    speaker: string;
+    text: string;
+    startOffsetSec: number | null;
+    endOffsetSec: number | null;
+}
+
+/**
+ * The recovered utterance a late live line duplicates, or null.
+ *
+ * Recall's real-time retries and its stored transcript arrive independently,
+ * so a line can be recovered after the call and then still arrive live. The
+ * recovered copy is kept (citations may already point at it) and the live
+ * one is dropped. Matching is by time when the live line has offsets, and by
+ * wording (textsMatch) when it does not.
+ */
+export function recoveredCopyOf(line: LiveLine, recovered: Utterance[]): Utterance | null {
+    for (const utterance of recovered) {
+        if (utterance.source !== "recovered") continue;
+        if (!sameSpeaker(line.participantId, line.speaker, utterance)) continue;
+        const span = liveSpan(utterance);
+        if (line.startOffsetSec !== null && span !== null) {
+            const start = line.startOffsetSec;
+            const end = line.endOffsetSec ?? start;
+            if (start < span.end + COVER_SLACK_SEC && span.start - COVER_SLACK_SEC < end) {
+                return utterance;
+            }
+        } else if (textsMatch(line.text, utterance.text)) {
+            return utterance;
+        }
+    }
+    return null;
 }
 
 /**

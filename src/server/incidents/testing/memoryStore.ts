@@ -131,6 +131,12 @@ export class MemoryIncidentStore implements IncidentStore {
         return this.reconciliations.get(incidentId) ?? null;
     }
 
+    listIncidentsWithReconciliationRunning(): string[] {
+        return [...this.reconciliations]
+            .filter(([, summary]) => summary.status === "running")
+            .map(([incidentId]) => incidentId);
+    }
+
     saveReconciliation(incidentId: string, summary: ReconciliationSummary): void {
         this.reconciliations.set(incidentId, summary);
     }

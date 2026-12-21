@@ -225,7 +225,7 @@ The webhook URLs are secrets: anyone holding one can post to the channel. They a
 - The bot's own chat messages are not echoed back as events, so a sent message can be shown as "accepted by Recall" but not confirmed as seen.
 - Incoming chat messages arrive as `participant_events.chat_message`.
 - People already in the call get a `participant_events.join` when recording starts; the catch-up ignores that initial roster.
-- On rejoin, Meet gives a participant a new ID. Signed-in users also carry a stable `static_participant_id`, so `catchup.ts` remembers who it briefed by that ID and a signed-in rejoin is not briefed twice. Guests have no static ID; a guest who rejoins is treated as new and only the 45-second cooldown between briefings holds back a repeat.
+- On rejoin, Meet sometimes keeps a participant's ID and sometimes issues a new one. Signed-in users also carry a stable `static_participant_id`. Someone who was already in the call (the same ID returning, or the same static ID) is not briefed again when they rejoin: they heard the call before, and a public briefing would be noise for everyone else (`recordJoin` in `incidentStore.ts`, `decideCatchup` in `catchup.ts`). This works across restarts, because it is decided from stored participants. A guest who rejoins with a new ID can't be recognized and is treated as new; only the 45-second cooldown between briefings holds back a repeat.
 - With `video_mixed_mp4: null` the recording keeps only the transcript, participant events and meeting metadata.
 
 ## Replay mode
@@ -275,18 +275,22 @@ Recall retries a webhook a limited number of times. If the app's listener is dow
 
 The finalizer waits for a running reconciliation before writing the postmortem (within its 90-second limit), so the first report normally includes recovered lines. If reconciliation finishes after a report exists (ending, finalizing or completed), the finalizer writes exactly one new revision, through the same queue as every automatic draft, so a person's edit is never replaced (it is kept and flagged as having newer call data). Replay and zero-data-retention incidents are never reconciled. `GET /api/incidents/:id/reconciliation` returns the last summary.
 
+Recall's real-time retries and its stored transcript arrive independently, so a line can be recovered and then still arrive live. Two checks keep it from being stored twice: just before inserting, reconciliation skips any missing line that has meanwhile arrived live, and after reconciliation, ingest drops a live line that overlaps a recovered line from the same speaker in time (`recoveredCopyOf` in `transcriptMatch.ts`), keeping the recovered one, since citations may already point at it. Either case is noted in the incident's activity or counted as a possible duplicate.
+
+The running job's transcript ID is saved with its summary. If the app restarts while reconciliation is running, startup runs it again from that ID (a repeat inserts nothing twice), before the finalizer restarts.
+
 ## Troubleshooting
 
-| Symptom                                                                     | Likely cause                                                                                                                                                        |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Bot stays in "waiting for admission"                                        | Nobody admitted it. On Meet, only the host (or someone in the host's organization) sees the prompt.                                                                 |
-| Bot fails with `google_meet_bot_blocked` or `google_meet_knocking_disabled` | The meeting doesn't allow guests to ask to join. Check Meet's host controls.                                                                                        |
-| Every webhook gets 401                                                      | `RECALL_WEBHOOK_SECRET` is wrong, or no workspace secret has been created yet (no signature headers are sent until one exists).                                     |
-| No transcript, but status updates arrive                                    | Real-time endpoint URL unreachable: check that `PUBLIC_URL` matches the running tunnel.                                                                             |
-| Status stuck on "requesting a bot"                                          | Recall's on-demand bot pool was empty (HTTP 507). The app retries using `Retry-After`.                                                                              |
-| Transcript arrives minutes late                                             | `recallai_streaming` was set to `prioritize_accuracy` (the default). This app uses `prioritize_low_latency`.                                                        |
-| "Transcript-only mode" banner                                               | `ANTHROPIC_API_KEY` is missing or the startup check failed. Transcript capture still works.                                                                         |
-| Catch-up never sent                                                         | It needs a summary and at least two timeline entries first, it skips people who were in the call when recording started, and it waits 45 seconds between briefings. |
+| Symptom                                                                     | Likely cause                                                                                                                                                                                          |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bot stays in "waiting for admission"                                        | Nobody admitted it. On Meet, only the host (or someone in the host's organization) sees the prompt.                                                                                                   |
+| Bot fails with `google_meet_bot_blocked` or `google_meet_knocking_disabled` | The meeting doesn't allow guests to ask to join. Check Meet's host controls.                                                                                                                          |
+| Every webhook gets 401                                                      | `RECALL_WEBHOOK_SECRET` is wrong, or no workspace secret has been created yet (no signature headers are sent until one exists).                                                                       |
+| No transcript, but status updates arrive                                    | Real-time endpoint URL unreachable: check that `PUBLIC_URL` matches the running tunnel.                                                                                                               |
+| Status stuck on "requesting a bot"                                          | Recall's on-demand bot pool was empty (HTTP 507). The app retries using `Retry-After`.                                                                                                                |
+| Transcript arrives minutes late                                             | `recallai_streaming` was set to `prioritize_accuracy` (the default). This app uses `prioritize_low_latency`.                                                                                          |
+| "Transcript-only mode" banner                                               | `ANTHROPIC_API_KEY` is missing or the startup check failed. Transcript capture still works.                                                                                                           |
+| Catch-up never sent                                                         | It needs a summary and at least two timeline entries first, it skips people who were in the call when recording started or earlier in the call (a rejoin), and it waits 45 seconds between briefings. |
 
 ## Extending it
 

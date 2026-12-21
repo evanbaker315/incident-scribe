@@ -8,7 +8,7 @@ import type {
 } from "../../shared/domain";
 import { isoNow, type TimerHandle } from "../lib/clock";
 import { LifecycleError } from "./lifecycle";
-import type { WorkflowDeps } from "./ports";
+import type { JoinInfo, WorkflowDeps } from "./ports";
 
 /**
  * Late-joiner catch-up: when someone joins a call that is already under way,
@@ -73,10 +73,15 @@ export function decideCatchup(args: {
     options: CatchupOptions;
     /** This person (by briefingKey) was already briefed in this call. */
     alreadyBriefed?: boolean;
+    /** This person was already in this call earlier (see JoinInfo). */
+    rejoined?: boolean;
 }): CatchupDecision {
     const { incident, participant, nowMs, hasContext, options } = args;
     if (participant.isBot) return { action: "skip", reason: "the joiner is the bot" };
     if (args.alreadyBriefed) return { action: "skip", reason: "already briefed before rejoining" };
+    // Someone who drops and comes back heard the call before; a public
+    // briefing would mostly be noise for everyone else.
+    if (args.rejoined) return { action: "skip", reason: "rejoined the call" };
     if (!incident.autoCatchup) return { action: "skip", reason: "automatic briefings are off" };
     if (incident.state !== "recording" || !incident.recordingStartedAt) {
         return { action: "skip", reason: "the call is not being recorded" };
@@ -192,7 +197,7 @@ export class CatchupService {
         private readonly options: CatchupOptions = DEFAULT_CATCHUP_OPTIONS,
     ) {}
 
-    participantJoined(incidentId: string, participant: Participant): void {
+    participantJoined(incidentId: string, participant: Participant, join?: JoinInfo): void {
         const { store, runtimes } = this.deps;
         const incident = store.getIncident(incidentId);
         if (!incident) return;
@@ -206,6 +211,7 @@ export class CatchupService {
             hasContext: this.hasContext(incidentId),
             options: this.options,
             alreadyBriefed: queue.briefed.has(key),
+            rejoined: join?.rejoined ?? false,
         });
         if (decision.action === "skip") return;
 

@@ -172,6 +172,39 @@ describe("SqliteIncidentStore", () => {
         }
     });
 
+    it("reports a rejoin by the same participant ID or by the same signed-in user", () => {
+        const { store, incident } = setup();
+        const at = (sec: number) => new Date(NOW + sec * 1000).toISOString();
+        const person = (id: string, stableId: string | null, sec: number) => ({
+            id,
+            stableId,
+            name: id === "300" ? "Riley Chen" : "Evan Baker",
+            isHost: false,
+            isBot: false,
+            at: at(sec),
+        });
+
+        expect(store.recordJoin(incident.id, person("200", "stable-evan", 0)).rejoined).toBe(false);
+        // A repeat of the same join is not a change, and not a rejoin.
+        expect(store.recordJoin(incident.id, person("200", "stable-evan", 1))).toMatchObject({
+            changed: false,
+            rejoined: false,
+        });
+        store.recordLeave(incident.id, person("200", "stable-evan", 60));
+        // Meet kept the participant ID.
+        expect(store.recordJoin(incident.id, person("200", "stable-evan", 90))).toMatchObject({
+            changed: true,
+            rejoined: true,
+        });
+        store.recordLeave(incident.id, person("200", "stable-evan", 120));
+        // Meet issued a new ID; the stable ID still identifies the user.
+        expect(store.recordJoin(incident.id, person("201", "stable-evan", 150)).rejoined).toBe(
+            true,
+        );
+        // A guest with a new ID cannot be recognized.
+        expect(store.recordJoin(incident.id, person("300", null, 180)).rejoined).toBe(false);
+    });
+
     it("rejects a second bot request for the same incident", () => {
         const { store, incident } = setup();
         expect(store.beginBotRequest(incident.id)?.state).toBe("requesting");
