@@ -26,6 +26,7 @@ import type { LlmProvider } from "../llm/provider";
  *   4. http/sse.ts          push every change to the dashboard
  *   5. incidents/catchup.ts brief people who join late, in meeting chat
  *   6. incidents/finalize.ts   when the call ends, write the postmortem
+ *   7. incidents/reconcile.ts  after transcript.done, fill in lines lost live
  *
  * Each module depends on these interfaces, not on each other, so each can be
  * tested on its own with an in-memory store and a VirtualScheduler.
@@ -46,6 +47,12 @@ export interface IncidentReader {
     listChat(incidentId: string): ChatMessage[];
     getAnalysisStatus(incidentId: string): AnalysisStatus;
     getLatestPostmortem(incidentId: string): Postmortem | null;
+    /**
+     * The highest timeline ("T") and action ("A") numbers ever assigned,
+     * including rows retired by a rebuild, so a new ID never reuses one.
+     * Optional: without it, IDs continue from the rows listed.
+     */
+    recordIdFloor?(incidentId: string): { timeline: number; action: number };
 }
 
 /** One analysis batch, applied atomically. */
@@ -69,6 +76,40 @@ export interface AnalysisWriter {
     commitAnalysis(incidentId: string, commit: AnalysisCommit): AnalysisStatus;
     /** Records an analysis failure without moving the cursor. */
     recordAnalysisError(incidentId: string, message: string): AnalysisStatus;
+    /**
+     * Swaps in a record rebuilt from the whole transcript (after transcript
+     * recovery), in one transaction, only if the transcript head and the
+     * analysis revision still equal `expected`. Current timeline entries and
+     * actions are kept as history, superseded by the rebuild; the new rows
+     * replace them. Returns null, changing nothing, if anything moved.
+     * Optional: stores without it cannot rebuild.
+     */
+    replaceAnalysis?(
+        incidentId: string,
+        rebuilt: RebuiltRecord,
+        expected: AnalysisHead,
+    ): AnalysisStatus | null;
+}
+
+/** A complete analysis result, produced by a chronological rebuild. */
+export interface RebuiltRecord {
+    cursorSeq: number;
+    /**
+     * The utterance IDs each rebuild batch covered, in order. For the
+     * diagnostics trace (analysis batches of kind "rebuild"); the store may
+     * record them in the same transaction as the swap.
+     */
+    batches?: string[][];
+    timeline: TimelineEntry[];
+    actions: ActionItem[];
+    situation: Situation | null;
+}
+
+/** What a rebuild started from; the swap only happens if it is unchanged. */
+export interface AnalysisHead {
+    lastSeq: number;
+    utteranceCount: number;
+    revision: number;
 }
 
 export interface WorkflowWriter {
@@ -167,6 +208,15 @@ export interface WorkflowHooks {
     postmortemSaved(incidentId: string, postmortem: Postmortem): void;
     /** Post-call transcript reconciliation finished (whether or not anything was recovered). */
     reconciliationFinished(incidentId: string, summary: ReconciliationSummary): void;
+    /** Recall finished its stored transcript of the call (transcript.done). */
+    transcriptDone(incidentId: string, ref: TranscriptRef): void;
+}
+
+/** The Recall IDs carried by transcript.done. */
+export interface TranscriptRef {
+    botId: string | null;
+    transcriptId: string | null;
+    recordingId: string | null;
 }
 
 /** Shared dependencies handed to each workflow module. */

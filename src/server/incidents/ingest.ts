@@ -157,6 +157,16 @@ export class Ingest {
                 ? `Recall reported the ${event.artifact} failed${sub}. The live transcript already stored here is unaffected.`
                 : `Recall ${event.artifact} status: ${event.code}${sub}`,
         });
+        // Recall's stored transcript is final: compare it with what arrived
+        // live (incidents/reconcile.ts). Processed once per webhook-id, like
+        // every event; a repeated transcript.done is harmless downstream.
+        if (event.artifact === "transcript" && event.code === "done") {
+            this.deps.hooks.transcriptDone(incidentId, {
+                botId: event.botId,
+                transcriptId: event.transcriptId,
+                recordingId: event.recordingId,
+            });
+        }
     }
 
     private publishParticipants(incidentId: string): void {

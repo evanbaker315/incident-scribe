@@ -31,6 +31,12 @@ function migrate(db: Db): void {
     // Recall-side retention chosen for the incident's bot. Incidents created
     // before this column existed used the 24-hour default.
     addColumnIfMissing(db, "incidents", "retention", "TEXT NOT NULL DEFAULT 'timed_24h'");
+    // Transcript reconciliation: where an utterance came from ("live" or
+    // "recovered" after the call), action items retired by a rebuild, and the
+    // last reconciliation result (ReconciliationSummary JSON).
+    addColumnIfMissing(db, "utterances", "source", "TEXT NOT NULL DEFAULT 'live'");
+    addColumnIfMissing(db, "action_items", "superseded_by", "TEXT");
+    addColumnIfMissing(db, "incidents", "reconciliation", "TEXT");
 }
 
 /**

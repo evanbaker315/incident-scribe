@@ -1,3 +1,4 @@
+import type { ReconciliationSummary } from "../../shared/api";
 import type { Incident, Postmortem } from "../../shared/domain";
 import type { WorkflowDeps } from "./ports";
 
@@ -13,11 +14,15 @@ import type { WorkflowDeps } from "./ports";
  *   1. no webhook for the incident is still waiting to be processed,
  *   2. the transcript has been quiet for a few seconds (Recall sends nothing
  *      after bot.done, which arrives about two seconds after call_ended), and
- *   3. the analyzer has caught up with the last utterance.
+ *   3. the analyzer has caught up with the last utterance, and
+ *   4. no transcript reconciliation is running (reconcile.ts). transcript.done
+ *      arrives about two seconds after call_ended, so the first report
+ *      normally already includes any recovered lines.
  *
  * If the limit is reached, the report is written anyway and marked
  * incomplete with the reason. Anything that arrives later marks the report
- * stale and triggers one regeneration.
+ * stale and triggers one regeneration. A reconciliation that recovers lines
+ * after a report exists, in any state, triggers at most one regeneration.
  *
  *   ending ──(caught up, or timed out)──▶ finalizing ──▶ completed
  */
@@ -47,6 +52,11 @@ export interface AnalysisDrainer {
     isRetryPending(incidentId: string): boolean;
 }
 
+/** What the finalizer needs from transcript reconciliation. */
+export interface ReconciliationStatus {
+    isRunning(incidentId: string): boolean;
+}
+
 /** Writes and stores one postmortem revision; implemented in postmortem.ts. */
 export type PostmortemGenerator = (
     incidentId: string,
@@ -68,6 +78,7 @@ export class Finalizer {
         /** Called once an incident is completed and nothing more is pending for it. */
         private readonly finished: (incidentId: string) => void = () => {},
         private readonly options: FinalizeOptions = DEFAULT_FINALIZE_OPTIONS,
+        private readonly reconciliation: ReconciliationStatus = { isRunning: () => false },
     ) {}
 
     /** Hook: the incident changed capture state. */
@@ -80,6 +91,17 @@ export class Finalizer {
         const scheduler = this.deps.runtimes.get(incidentId).scheduler;
         this.lastUtteranceAtMs.set(incidentId, scheduler.now());
         background("late data", this.onLateData(incidentId));
+    }
+
+    /**
+     * Hook: transcript reconciliation finished. If it recovered lines and a
+     * report already exists that does not include them, write one new
+     * revision. Runs in the per-incident queue, after any generation already
+     * under way, whether the incident is ending, finalizing or completed.
+     */
+    reconciliationFinished(incidentId: string, summary: ReconciliationSummary): void {
+        if (summary.recovered === 0) return;
+        background("reconciliation", this.afterReconciliation(incidentId));
     }
 
     /** Dashboard "Regenerate": write a fresh revision from whatever exists now. */
@@ -171,8 +193,9 @@ export class Finalizer {
             const quiet = now - lastData >= this.options.quietMs;
             const status = store.getAnalysisStatus(incidentId);
             const analyzed = status.cursorSeq >= status.lastSeq;
+            const reconciling = this.reconciliation.isRunning(incidentId);
 
-            if (pending === 0 && quiet && analyzed) return [];
+            if (pending === 0 && quiet && analyzed && !reconciling) return [];
 
             const remaining = startedMs + this.options.maxWaitMs - now;
             if (remaining <= 0) {
@@ -184,6 +207,11 @@ export class Finalizer {
                 if (!analyzed) {
                     reasons.push(
                         `Analysis had not finished: ${status.lastSeq - status.cursorSeq} utterance(s) were not yet analyzed.`,
+                    );
+                }
+                if (reconciling) {
+                    reasons.push(
+                        "Reconciliation with Recall's stored transcript had not finished.",
                     );
                 }
                 return reasons;
@@ -213,6 +241,25 @@ export class Finalizer {
         const { drained } = await this.analyzer.drain(incidentId, this.options.maxWaitMs);
         await this.regenerateQuietly(incidentId, drained);
         this.finished(incidentId);
+    }
+
+    private async afterReconciliation(incidentId: string): Promise<void> {
+        const { store } = this.deps;
+        // Let a generation already queued (the finalizer's own report) finish first.
+        await this.inOrder(incidentId, async () => undefined);
+        const latest = store.getLatestPostmortem(incidentId);
+        // No report yet: the finalizer will write it from the store, recovered lines included.
+        if (!latest || !store.getIncident(incidentId)) return;
+        const status = store.getAnalysisStatus(incidentId);
+        if (
+            latest.coversThroughSeq >= status.lastSeq &&
+            latest.analysisRevision >= status.revision
+        ) {
+            return; // already written from the reconciled record
+        }
+        const { drained } = await this.analyzer.drain(incidentId, this.options.maxWaitMs);
+        await this.regenerateQuietly(incidentId, drained);
+        if (store.getIncident(incidentId)?.state === "completed") this.finished(incidentId);
     }
 
     /** After an incomplete report, regenerate once if analysis catches up within the window. */

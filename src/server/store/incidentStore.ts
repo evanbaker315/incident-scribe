@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { IncidentSnapshot } from "../../shared/api";
+import type { IncidentSnapshot, ReconciliationSummary } from "../../shared/api";
 import type {
     ActionItem,
     ActivityItem,
@@ -16,7 +16,13 @@ import type {
     TimelineEntry,
     Utterance,
 } from "../../shared/domain";
-import type { AnalysisCommit, IncidentStore } from "../incidents/ports";
+import { SUPERSEDED_BY_REBUILD } from "../incidents/chronology";
+import type {
+    AnalysisCommit,
+    AnalysisHead,
+    IncidentStore,
+    RebuiltRecord,
+} from "../incidents/ports";
 import type { Db } from "./db";
 
 /**
@@ -51,6 +57,8 @@ export interface NewUtterance {
     startedAt: string;
     startOffsetSec: number | null;
     endOffsetSec: number | null;
+    /** "recovered" for lines filled in from Recall's stored transcript. Defaults to "live". */
+    source?: "live" | "recovered";
 }
 
 export interface ParticipantInput {
@@ -239,8 +247,8 @@ export class SqliteIncidentStore implements IncidentStore {
             this.db
                 .prepare(
                     `INSERT INTO utterances (incident_id, seq, source_id, participant_id, speaker, text,
-                        started_at, start_offset_sec, end_offset_sec)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        started_at, start_offset_sec, end_offset_sec, source)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 )
                 .run(
                     incidentId,
@@ -252,12 +260,26 @@ export class SqliteIncidentStore implements IncidentStore {
                     input.startedAt,
                     input.startOffsetSec,
                     input.endOffsetSec,
+                    input.source ?? "live",
                 );
             const row = this.db
                 .prepare("SELECT * FROM utterances WHERE incident_id = ? AND seq = ?")
                 .get(incidentId, next) as UtteranceRow;
             return { value: toUtterance(row), changed: true };
         })();
+    }
+
+    /**
+     * Stores a line recovered from Recall's stored transcript after the call.
+     * It gets the next seq (a new ID); existing utterance IDs never change.
+     * Returns null when this source ID was already stored.
+     */
+    addRecoveredUtterance(
+        incidentId: string,
+        input: Omit<NewUtterance, "source">,
+    ): Utterance | null {
+        const { value, changed } = this.addUtterance(incidentId, { ...input, source: "recovered" });
+        return changed ? value : null;
     }
 
     listUtterances(incidentId: string, afterSeq = 0): Utterance[] {
@@ -368,11 +390,30 @@ export class SqliteIncidentStore implements IncidentStore {
         return rows.map(toTimelineEntry);
     }
 
-    listActions(incidentId: string): ActionItem[] {
+    /**
+     * Current action items. Items retired by a rebuild after transcript
+     * recovery stay in the table as history and are left out unless asked for.
+     */
+    listActions(incidentId: string, options: { includeSuperseded?: boolean } = {}): ActionItem[] {
         const rows = this.db
-            .prepare("SELECT * FROM action_items WHERE incident_id = ? ORDER BY rowid")
+            .prepare(
+                `SELECT * FROM action_items WHERE incident_id = ?
+                    ${options.includeSuperseded ? "" : "AND superseded_by IS NULL"} ORDER BY rowid`,
+            )
             .all(incidentId) as ActionRow[];
         return rows.map(toActionItem);
+    }
+
+    recordIdFloor(incidentId: string): { timeline: number; action: number } {
+        const max = (table: string) =>
+            (
+                this.db
+                    .prepare(
+                        `SELECT COALESCE(MAX(CAST(SUBSTR(id, 2) AS INTEGER)), 0) AS n FROM ${table} WHERE incident_id = ?`,
+                    )
+                    .get(incidentId) as { n: number }
+            ).n;
+        return { timeline: max("timeline_entries"), action: max("action_items") };
     }
 
     getSituation(incidentId: string): Situation | null {
@@ -494,11 +535,64 @@ export class SqliteIncidentStore implements IncidentStore {
         return this.getAnalysisStatus(incidentId);
     }
 
+    replaceAnalysis(
+        incidentId: string,
+        rebuilt: RebuiltRecord,
+        expected: AnalysisHead,
+    ): AnalysisStatus | null {
+        return this.db.transaction(() => {
+            const status = this.getAnalysisStatus(incidentId);
+            const { count } = this.db
+                .prepare("SELECT COUNT(*) AS count FROM utterances WHERE incident_id = ?")
+                .get(incidentId) as { count: number };
+            if (
+                status.lastSeq !== expected.lastSeq ||
+                count !== expected.utteranceCount ||
+                status.revision !== expected.revision
+            ) {
+                return null;
+            }
+            const now = this.isoNow(incidentId);
+            for (const table of ["timeline_entries", "action_items"]) {
+                this.db
+                    .prepare(
+                        `UPDATE ${table} SET superseded_by = ?, updated_at = ?
+                         WHERE incident_id = ? AND superseded_by IS NULL`,
+                    )
+                    .run(SUPERSEDED_BY_REBUILD, now, incidentId);
+            }
+            if (!rebuilt.situation) {
+                this.db.prepare("DELETE FROM situations WHERE incident_id = ?").run(incidentId);
+            }
+            // The rebuilt rows have new IDs, so these are inserts.
+            return this.commitAnalysis(incidentId, rebuilt);
+        })();
+    }
+
     recordAnalysisError(incidentId: string, message: string): AnalysisStatus {
         this.db
             .prepare("UPDATE incidents SET analysis_error = ? WHERE id = ?")
             .run(message, incidentId);
         return this.getAnalysisStatus(incidentId);
+    }
+
+    // -----------------------------------------------------------------------
+    // Transcript reconciliation result
+    // -----------------------------------------------------------------------
+
+    getReconciliation(incidentId: string): ReconciliationSummary | null {
+        const row = this.db
+            .prepare("SELECT reconciliation FROM incidents WHERE id = ?")
+            .get(incidentId) as { reconciliation: string | null } | undefined;
+        return row?.reconciliation
+            ? (JSON.parse(row.reconciliation) as ReconciliationSummary)
+            : null;
+    }
+
+    saveReconciliation(incidentId: string, summary: ReconciliationSummary): void {
+        this.db
+            .prepare("UPDATE incidents SET reconciliation = ? WHERE id = ?")
+            .run(JSON.stringify(summary), incidentId);
     }
 
     // -----------------------------------------------------------------------
@@ -775,6 +869,7 @@ interface UtteranceRow {
     started_at: string;
     start_offset_sec: number | null;
     end_offset_sec: number | null;
+    source: "live" | "recovered";
 }
 
 function toUtterance(row: UtteranceRow): Utterance {
@@ -788,6 +883,7 @@ function toUtterance(row: UtteranceRow): Utterance {
         startedAt: row.started_at,
         startOffsetSec: row.start_offset_sec,
         endOffsetSec: row.end_offset_sec,
+        source: row.source,
     };
 }
 

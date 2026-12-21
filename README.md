@@ -96,6 +96,7 @@ The webhook listener and the dashboard API are separate listeners on purpose. On
 | 7. Push the change to the dashboard | `src/server/http/sse.ts`, `src/web/data/useIncident.ts` |
 | 8. Brief a late joiner in meeting chat | `src/server/incidents/catchup.ts` |
 | 9. Write the postmortem when the call ends | `src/server/incidents/finalize.ts`, `src/server/incidents/postmortem.ts` |
+| 10. Fill in lines lost live from Recall's stored transcript | `src/server/incidents/reconcile.ts`, `src/server/incidents/transcriptMatch.ts` |
 
 `src/server/incidents/ports.ts` describes the interfaces between these steps.
 
@@ -202,12 +203,25 @@ What it covers, per [Zero Data Retention](https://docs.recall.ai/docs/zero-data-
 
 - ZDR stops Recall from storing **recording media**: audio, video, the transcript, participant events and speaker timelines.
 - It does not cover API and request metadata (resource IDs, statuses, request information), the bot's custom metadata (this app's incident ID) or the bot's meeting URL. Those follow Recall's separate retention.
-- Nothing can be recovered after the fact. Whatever the app does not receive and store while the call runs is gone: Recall has no stored transcript to fetch afterwards.
+- Nothing can be recovered after the fact. Whatever the app does not receive and store while the call runs is gone: Recall has no stored transcript to fetch afterwards, so transcript reconciliation (below) is never attempted for a ZDR incident.
 - This app still stores the transcript locally and sends incident text to Anthropic. ZDR is about Recall's copy only.
 
 Code: `buildCreateBotRequest()` in `src/server/recall/client.ts`; media deletion in `src/server/incidents/retention.ts`.
 
 Use fictional incidents and get consent from everyone on a test call.
+
+## Transcript reconciliation
+
+Recall retries a webhook a limited number of times. If the app's listener is down for longer than that, a finalized utterance can be lost from the live transcript. For retained (24-hour) incidents, the app fills such gaps after the call from Recall's stored transcript:
+
+1. `transcript.done` arrives (about two seconds after `bot.call_ended`). Normalize keeps its transcript, recording and bot IDs; ingest passes them on through the `transcriptDone` hook.
+2. The reconciliation job is registered as running for the incident. It calls [Retrieve Transcript](https://docs.recall.ai/reference/transcript_retrieve), then fetches the pre-signed `data.download_url` with a plain GET (no `Authorization` header; the URL carries its own) and parses the [transcript JSON](https://docs.recall.ai/docs/download-schemas#json-transcript-download-url).
+3. Each stored segment is compared with what arrived live (`transcriptMatch.ts`). A segment counts as captured when the same speaker said similar words (normalized token overlap of 0.6 or more) within 1.5 seconds. It is recovered only if nothing from that speaker overlaps it in time; if something does but the words differ, it is skipped and counted as a possible duplicate. Texts never match when they differ in negation, in any number, or in a word such as *confirmed*, *ruled*, *healthy*, *up*, *down*, *failed* or *succeeded*. A missed recovery is preferred to a duplicated claim.
+4. Missing lines are inserted with `source: "recovered"` and new IDs. Existing utterance IDs never change, so every citation stays valid.
+5. If anything was recovered, the record is rebuilt (`Analyzer.rebuildAfter`): live analysis pauses and the batch in flight finishes, then the whole transcript is analyzed again in the order it was spoken, with the normal model and guards. A recovered line is analyzed where it was said, before any later correction, so a claim the call went on to disprove cannot come back. The rebuilt record replaces the old one only if the transcript and analysis revision did not change meanwhile (otherwise it retries once). The old entries are kept as history, superseded by the rebuild. A live batch that started before the rebuild is discarded rather than committed.
+6. `reconciliationFinished` fires with a summary: captured live N, stored transcript M, recovered K. The app cannot list webhooks it never received, so recovery is shown as this comparison.
+
+The finalizer waits for a running reconciliation before writing the postmortem (within its 90-second limit), so the first report normally includes recovered lines. If reconciliation finishes after a report exists (ending, finalizing or completed), the finalizer writes exactly one new revision. Replay and zero-data-retention incidents are never reconciled. `GET /api/incidents/:id/reconciliation` returns the last summary.
 
 ## Troubleshooting
 
