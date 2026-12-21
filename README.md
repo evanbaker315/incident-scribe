@@ -121,6 +121,14 @@ It also lists every model call (purpose, model, latency, tokens, outcome; never 
 
 It is safe to screen-share by default: names become initials, transcript and chat text become word counts, meeting URLs keep only the host, the tunnel host is masked and pre-signed download URLs are removed (`src/server/recall/redact.ts`). **Reveal raw payload** shows one event's original body, only to a request from this machine (`?reveal=1`).
 
+### Editing the postmortem
+
+Step 9 writes drafts; a person can then edit one. Every save is a new revision, and the history keeps both kinds (`source: "generated"` or `"edited"`).
+
+- **Saving an edit** (`PUT /api/incidents/:id/postmortem`, `src/server/http/postmortems.ts`) names the revision it started from. If a newer revision was saved meanwhile, the API answers 409 and the dashboard offers a reload, so nobody silently overwrites someone else's work.
+- **A model never displaces an edit** (`src/server/incidents/finalize.ts`). Every draft, whether from the finalizer, late transcript or Regenerate, runs in one per-incident queue and records the revision it started from. Automatic drafts skip an edited postmortem and mark it "Newer call data is available" instead. If an edit lands while a draft is being written, the store's transactional check (`savePostmortemUnlessEdited`) discards the draft.
+- **"Regenerate as a new draft"** is the explicit way back: it writes a generated revision on top, and the edit stays in the history.
+
 ## Live mode on Google Meet
 
 ### 1. Recall.ai

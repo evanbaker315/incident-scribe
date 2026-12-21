@@ -5,6 +5,7 @@ import { liveMode, publicBaseUrl, type Env } from "./config/env";
 import { Diagnostics } from "./diagnostics/diagnostics";
 import { createDiagnosticsRouter } from "./http/diagnosticsRoutes";
 import { createApiApp, type ManualActions } from "./http/api";
+import { createPostmortemRouter } from "./http/postmortems";
 import { Analyzer } from "./incidents/analyzer";
 import { CaptionService } from "./incidents/captions";
 import { CatchupService } from "./incidents/catchup";
@@ -255,6 +256,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
                     botName: env.BOT_NAME,
                 }),
             ),
+            createPostmortemRouter({ store, bus, hooks }),
         ],
         dashboardDir:
             options.dashboardDir === undefined ? DEFAULT_DASHBOARD_DIR : options.dashboardDir,

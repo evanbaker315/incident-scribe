@@ -32,6 +32,10 @@ function migrate(db: Db): void {
     addColumnIfMissing(db, "webhook_events", "body_expired_at", "TEXT");
     // Diagnostics: the incident state change a lifecycle webhook applied.
     addColumnIfMissing(db, "webhook_events", "state_change", "TEXT");
+    // Editable postmortem: who wrote each revision, and which one an edit started from.
+    addColumnIfMissing(db, "postmortems", "source", "TEXT NOT NULL DEFAULT 'generated'");
+    addColumnIfMissing(db, "postmortems", "based_on_revision", "INTEGER");
+    addColumnIfMissing(db, "postmortems", "edited_at", "TEXT");
 }
 
 /**

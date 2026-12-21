@@ -16,7 +16,7 @@ import type {
     TimelineEntry,
     Utterance,
 } from "../../shared/domain";
-import type { AnalysisCommit, IncidentStore } from "../incidents/ports";
+import type { AnalysisCommit, IncidentStore, PostmortemEditResult } from "../incidents/ports";
 import type { Db } from "./db";
 
 /**
@@ -573,32 +573,49 @@ export class SqliteIncidentStore implements IncidentStore {
     // -----------------------------------------------------------------------
 
     savePostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem {
+        return this.db.transaction(() => this.insertPostmortem(postmortem))();
+    }
+
+    // better-sqlite3 transactions are synchronous, so nothing else can save a
+    // revision between the check and the insert below.
+    savePostmortemUnlessEdited(
+        postmortem: Omit<Postmortem, "revision">,
+        startedFromRevision: number | null,
+    ): Postmortem | null {
         return this.db.transaction(() => {
-            const { next } = this.db
+            const editedSince = this.db
                 .prepare(
-                    "SELECT COALESCE(MAX(revision), 0) + 1 AS next FROM postmortems WHERE incident_id = ?",
+                    `SELECT 1 FROM postmortems
+                     WHERE incident_id = ? AND source = 'edited' AND revision > ? LIMIT 1`,
                 )
-                .get(postmortem.incidentId) as { next: number };
-            this.db
-                .prepare(
-                    `INSERT INTO postmortems (incident_id, revision, markdown, covers_through_seq,
-                        analysis_revision, complete, incomplete_reason, stale, model, generated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                )
-                .run(
-                    postmortem.incidentId,
-                    next,
-                    postmortem.markdown,
-                    postmortem.coversThroughSeq,
-                    postmortem.analysisRevision,
-                    postmortem.complete ? 1 : 0,
-                    postmortem.incompleteReason,
-                    postmortem.stale ? 1 : 0,
-                    postmortem.model,
-                    postmortem.generatedAt,
-                );
-            return this.getLatestPostmortem(postmortem.incidentId) as Postmortem;
+                .get(postmortem.incidentId, startedFromRevision ?? 0);
+            if (editedSince) return null;
+            return this.insertPostmortem({ ...postmortem, source: "generated" });
         })();
+    }
+
+    saveEditedPostmortem(
+        incidentId: string,
+        markdown: string,
+        basedOnRevision: number,
+    ): PostmortemEditResult {
+        return this.db.transaction((): PostmortemEditResult => {
+            const latest = this.getLatestPostmortem(incidentId);
+            if (!latest || latest.revision !== basedOnRevision) return { saved: null, latest };
+            return {
+                saved: this.insertPostmortem(
+                    editedRevision(latest, markdown, this.isoNow(incidentId)),
+                ),
+            };
+        })();
+    }
+
+    /** Every revision, generated and edited, oldest first. */
+    listPostmortems(incidentId: string): Postmortem[] {
+        const rows = this.db
+            .prepare("SELECT * FROM postmortems WHERE incident_id = ? ORDER BY revision")
+            .all(incidentId) as PostmortemRow[];
+        return rows.map(toPostmortem);
     }
 
     getLatestPostmortem(incidentId: string): Postmortem | null {
@@ -617,6 +634,38 @@ export class SqliteIncidentStore implements IncidentStore {
             .prepare("UPDATE postmortems SET stale = 1 WHERE incident_id = ? AND revision = ?")
             .run(incidentId, latest.revision);
         return { ...latest, stale: true };
+    }
+
+    /** Call inside a transaction: the next revision number is read, then used. */
+    private insertPostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem {
+        const { next } = this.db
+            .prepare(
+                "SELECT COALESCE(MAX(revision), 0) + 1 AS next FROM postmortems WHERE incident_id = ?",
+            )
+            .get(postmortem.incidentId) as { next: number };
+        this.db
+            .prepare(
+                `INSERT INTO postmortems (incident_id, revision, markdown, covers_through_seq,
+                    analysis_revision, complete, incomplete_reason, stale, model, generated_at,
+                    source, based_on_revision, edited_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+                postmortem.incidentId,
+                next,
+                postmortem.markdown,
+                postmortem.coversThroughSeq,
+                postmortem.analysisRevision,
+                postmortem.complete ? 1 : 0,
+                postmortem.incompleteReason,
+                postmortem.stale ? 1 : 0,
+                postmortem.model,
+                postmortem.generatedAt,
+                postmortem.source ?? "generated",
+                postmortem.basedOnRevision ?? null,
+                postmortem.editedAt ?? null,
+            );
+        return this.getLatestPostmortem(postmortem.incidentId) as Postmortem;
     }
 
     // -----------------------------------------------------------------------
@@ -952,6 +1001,9 @@ interface PostmortemRow {
     stale: number;
     model: string;
     generated_at: string;
+    source: "generated" | "edited";
+    based_on_revision: number | null;
+    edited_at: string | null;
 }
 
 function toPostmortem(row: PostmortemRow): Postmortem {
@@ -966,6 +1018,29 @@ function toPostmortem(row: PostmortemRow): Postmortem {
         stale: row.stale === 1,
         model: row.model,
         generatedAt: row.generated_at,
+        source: row.source,
+        basedOnRevision: row.based_on_revision,
+        editedAt: row.edited_at,
+    };
+}
+
+/**
+ * A person's edit of `base`. It keeps the base's coverage, completeness and
+ * staleness: the words changed, the call data behind them did not, so
+ * "newer call data is available" stays true across an edit. `model` and
+ * `generatedAt` still describe the draft the edit started from.
+ */
+export function editedRevision(
+    base: Postmortem,
+    markdown: string,
+    editedAt: string,
+): Omit<Postmortem, "revision"> {
+    return {
+        ...base,
+        markdown,
+        source: "edited",
+        basedOnRevision: base.revision,
+        editedAt,
     };
 }
 

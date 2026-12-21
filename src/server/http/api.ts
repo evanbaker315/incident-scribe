@@ -46,7 +46,11 @@ export interface ApiDeps {
     manual?: Partial<ManualActions>;
     /** Built dashboard (dist/web). Served when it contains index.html. */
     dashboardDir?: string | null;
-    /** Extra route groups, e.g. diagnostics (http/diagnosticsRoutes.ts). */
+    /**
+     * Routes added by features in their own files. Mounted ahead of the
+     * shared JSON parser, so a route that accepts JSON parses its own body
+     * (and can choose its own size limit).
+     */
     routers?: Router[];
 }
 
@@ -55,6 +59,7 @@ export function createApiApp(deps: ApiDeps): Express {
     const app = express();
     app.disable("x-powered-by");
     app.use(localRequestsOnly);
+    for (const router of deps.routers ?? []) app.use(router);
     app.use("/api", express.json({ limit: "100kb" }));
 
     app.get("/api/health", (_req, res) => {
@@ -133,8 +138,6 @@ export function createApiApp(deps: ApiDeps): Express {
         deps.incidentDeleted(id);
         res.status(204).end();
     });
-
-    for (const router of deps.routers ?? []) app.use(router);
 
     app.use("/api", (_req, res) => {
         sendError(res, 404, "not_found", "No such API route.");
