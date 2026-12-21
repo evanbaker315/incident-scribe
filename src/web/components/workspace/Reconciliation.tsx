@@ -79,7 +79,9 @@ function Body({
                     <dd>
                         {summary.storedTranscript === null
                             ? "Unavailable"
-                            : pluralize(summary.storedTranscript, "utterance")}
+                            : summary.storedWords != null
+                              ? `${pluralize(summary.storedWords, "word")} in ${pluralize(summary.storedTranscript, "run")}`
+                              : pluralize(summary.storedTranscript, "run")}
                     </dd>
                 </div>
                 <div className="reconciliation-recovered">
@@ -89,7 +91,7 @@ function Body({
                 {summary.possibleDuplicates > 0 && (
                     <div>
                         <dt>Possible duplicates</dt>
-                        <dd title="Overlapped a line already captured from the same speaker, so it was not added">
+                        <dd title="Too short to be a line, or overlapping a line already captured from the same speaker, so not added">
                             {pluralize(summary.possibleDuplicates, "skipped", "skipped")}
                         </dd>
                     </div>

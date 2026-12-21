@@ -219,7 +219,14 @@ export type OutputDeliverySummary = z.infer<typeof OutputDeliverySummarySchema>;
 export const ReconciliationSummarySchema = z.object({
     status: z.enum(["not_run", "running", "done", "skipped", "failed"]),
     capturedLive: z.number().int(),
+    /**
+     * Recall's stored transcript as speech runs: one speaker's consecutive
+     * words, split at pauses of 1.5 s or more. Comparable to capturedLive
+     * (utterances); Recall's own segments merge a speaker's turns.
+     */
     storedTranscript: z.number().int().nullable(),
+    /** Words in Recall's stored transcript. Optional for summaries saved before it existed. */
+    storedWords: z.number().int().nullable().optional(),
     recovered: z.number().int(),
     possibleDuplicates: z.number().int(),
     rebuilt: z.boolean(),

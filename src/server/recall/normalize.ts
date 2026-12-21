@@ -172,33 +172,40 @@ export function normalizeRecallEvent(body: unknown): RecallInbound {
     return ignored(body, "event type is not used by this app");
 }
 
-/** One segment of Recall's stored transcript, in the app's terms. */
+/**
+ * One segment of Recall's stored transcript, in the app's terms. Recall
+ * merges a speaker's consecutive turns into one segment, even across long
+ * pauses (seen on a live Google Meet call: five live utterances over two
+ * minutes came back as a single 51-word segment), so reconciliation works
+ * on the words, not the segments.
+ */
 export interface StoredSegment {
     participant: ParticipantRef;
+    words: StoredWord[];
+}
+
+export interface StoredWord {
     text: string;
+    /** Wall clock; null for some transcripts. */
     startedAt: string | null;
+    /** Seconds since recording started: the same clock as live transcript offsets. */
     startOffsetSec: number | null;
     endOffsetSec: number | null;
 }
 
-/** Translates the downloaded transcript JSON. Segments with no words are dropped. */
+/** Translates the downloaded transcript JSON. Empty words and segments are dropped. */
 export function normalizeStoredTranscript(transcript: StoredTranscript): StoredSegment[] {
     const segments: StoredSegment[] = [];
     for (const segment of transcript) {
-        const text = segment.words
-            .map((word) => word.text)
-            .join(" ")
-            .trim();
-        if (text === "") continue;
-        const first = segment.words[0];
-        const last = segment.words.at(-1);
-        segments.push({
-            participant: toRef(segment.participant),
-            text,
-            startedAt: first?.start_timestamp?.absolute ?? null,
-            startOffsetSec: first?.start_timestamp?.relative ?? null,
-            endOffsetSec: last?.end_timestamp?.relative ?? null,
-        });
+        const words = segment.words
+            .map((word) => ({
+                text: word.text.trim(),
+                startedAt: word.start_timestamp?.absolute ?? null,
+                startOffsetSec: word.start_timestamp?.relative ?? null,
+                endOffsetSec: word.end_timestamp?.relative ?? null,
+            }))
+            .filter((word) => word.text !== "");
+        if (words.length > 0) segments.push({ participant: toRef(segment.participant), words });
     }
     return segments;
 }

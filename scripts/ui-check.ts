@@ -249,6 +249,7 @@ async function main() {
                         status: "done",
                         capturedLive: lines.length - 1,
                         storedTranscript: lines.length,
+                        storedWords: lines.length * 12,
                         recovered: 1,
                         possibleDuplicates: 0,
                         rebuilt: true,

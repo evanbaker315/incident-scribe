@@ -4,7 +4,7 @@ import { isoNow, type Scheduler } from "../lib/clock";
 import type { StoredSegment } from "../recall/normalize";
 import type { RebuildOutcome } from "./analyzer";
 import type { IncidentStore, TranscriptRef, WorkflowDeps } from "./ports";
-import { classifySegment } from "./transcriptMatch";
+import { compareWords, type SpeechRun } from "./transcriptMatch";
 
 /**
  * Transcript reconciliation: after the call, fills in finalized lines that
@@ -157,43 +157,32 @@ export class Reconciler {
             return this.summary(incidentId, { status: "failed", reason });
         }
 
-        const stored = store.listUtterances(incidentId);
-        const missing: { segment: StoredSegment; index: number }[] = [];
-        let possibleDuplicates = 0;
-        segments.forEach((segment, index) => {
-            const verdict = classifySegment(
-                {
-                    participantId: segment.participant.id,
-                    speaker: segment.participant.name,
-                    text: segment.text,
-                    startedAt: segment.startedAt,
-                    startOffsetSec: segment.startOffsetSec,
-                    endOffsetSec: segment.endOffsetSec,
-                },
-                stored,
-            );
-            if (verdict === "missing") missing.push({ segment, index });
-            if (verdict === "possible_duplicate") possibleDuplicates++;
-        });
-
-        const counts = { storedTranscript: segments.length, possibleDuplicates };
+        // Recall merges a speaker's turns into long segments, so the
+        // comparison is word by word (transcriptMatch.ts).
+        const comparison = compareWords(segments, store.listUtterances(incidentId));
+        const { missing, possibleDuplicates } = comparison;
+        const counts = {
+            storedTranscript: comparison.storedRuns,
+            storedWords: comparison.storedWords,
+            possibleDuplicates,
+        };
         if (missing.length === 0) {
             return this.summary(incidentId, { status: "done", ...counts });
         }
 
         let recovered = 0;
         const outcome = await this.rebuilder.rebuildAfter(incidentId, () => {
-            for (const { segment, index } of missing) {
+            for (const run of missing) {
                 if (!store.getIncident(incidentId)) return;
                 const utterance = store.addRecoveredUtterance(incidentId, {
-                    // Unique per transcript and segment, so a repeat inserts nothing.
-                    sourceId: `recovered:${ref.transcriptId}:${index}`,
-                    participantId: segment.participant.id,
-                    speaker: segment.participant.name,
-                    text: segment.text,
-                    startedAt: this.startedAt(incidentId, segment),
-                    startOffsetSec: segment.startOffsetSec,
-                    endOffsetSec: segment.endOffsetSec,
+                    // Unique per transcript and position, so a repeat inserts nothing.
+                    sourceId: `recovered:${ref.transcriptId}:${run.position}`,
+                    participantId: run.participantId,
+                    speaker: run.speaker,
+                    text: run.text,
+                    startedAt: this.startedAt(incidentId, run),
+                    startOffsetSec: run.startOffsetSec,
+                    endOffsetSec: run.endOffsetSec,
                 });
                 if (!utterance) continue;
                 recovered++;
@@ -230,11 +219,11 @@ export class Reconciler {
      * Wall-clock start for a recovered line: Recall's absolute timestamp, or
      * the recording start plus the line's offset (absolute can be null).
      */
-    private startedAt(incidentId: string, segment: StoredSegment): string {
-        if (segment.startedAt) return segment.startedAt;
+    private startedAt(incidentId: string, run: SpeechRun): string {
+        if (run.startedAt) return run.startedAt;
         const recordingStart = this.deps.store.getIncident(incidentId)?.recordingStartedAt;
-        if (recordingStart && segment.startOffsetSec !== null) {
-            const ms = Date.parse(recordingStart) + segment.startOffsetSec * 1000;
+        if (recordingStart) {
+            const ms = Date.parse(recordingStart) + run.startOffsetSec * 1000;
             if (Number.isFinite(ms)) return new Date(ms).toISOString();
         }
         return isoNow(this.deps.runtimes.get(incidentId).scheduler);

@@ -199,10 +199,15 @@ describe("normalizeRecallEvent", () => {
                     name: "Jordan Lee",
                     isHost: true,
                 },
-                text: "rollback completed",
-                startedAt: null,
-                startOffsetSec: 30.1,
-                endOffsetSec: 31.2,
+                words: [
+                    { text: "rollback", startedAt: null, startOffsetSec: 30.1, endOffsetSec: 30.5 },
+                    {
+                        text: "completed",
+                        startedAt: null,
+                        startOffsetSec: 30.6,
+                        endOffsetSec: 31.2,
+                    },
+                ],
             },
         ]);
     });

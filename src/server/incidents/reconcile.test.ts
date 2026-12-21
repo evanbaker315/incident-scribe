@@ -128,13 +128,18 @@ function live(h: Harness, speaker: string, text: string, offsetSec: number): Utt
     });
 }
 
+/** A stored segment whose words are spread evenly over three seconds. */
 function seg(speaker: string, text: string, offsetSec: number): StoredSegment {
+    const words = text.split(" ");
+    const step = 3 / words.length;
     return {
         participant: { id: SPEAKERS[speaker], stableId: null, name: speaker, isHost: false },
-        text,
-        startedAt: at(offsetSec),
-        startOffsetSec: offsetSec,
-        endOffsetSec: offsetSec + 3,
+        words: words.map((word, i) => ({
+            text: word,
+            startedAt: at(offsetSec + i * step),
+            startOffsetSec: offsetSec + i * step,
+            endOffsetSec: offsetSec + (i + 0.8) * step,
+        })),
     };
 }
 
@@ -333,6 +338,54 @@ describe("chronological rebuild after recovery", () => {
         const status = h.store.getAnalysisStatus("inc1");
         expect(status.cursorSeq).toBe(status.lastSeq);
         expect(status.revision).toBeGreaterThan(revision);
+    });
+});
+
+describe("recovery from a merged stored segment (live test L3)", () => {
+    it("recovers lines missing from inside one long segment, then rebuilds", async () => {
+        // Recall's stored transcript returned one speaker's five lines, said
+        // over two minutes, as a single segment. Live, lines 3 and 4 are lost.
+        const lines = [
+            "okay this is the incident call for checkout",
+            "error rate is around 35 percent right now",
+            "we think the deploy lowered the pool size",
+            "starting the rollback of the last deploy now",
+            "rollback completed and errors are back to normal",
+        ];
+        const starts = [204.7, 211.4, 230.7, 236.8, 323.8];
+        const segment: StoredSegment = {
+            participant: { id: SPEAKERS.Sam, stableId: null, name: "Sam", isHost: false },
+            words: lines.flatMap((line, l) =>
+                line.split(" ").map((word, i) => ({
+                    text: word,
+                    startedAt: at(starts[l] + i * 0.3),
+                    startOffsetSec: starts[l] + i * 0.3,
+                    endOffsetSec: starts[l] + i * 0.3 + 0.2,
+                })),
+            ),
+        };
+        const { h, model, reconciler } = setup({ source: new FakeSource([segment]) });
+        for (const l of [0, 1, 4]) live(h, "Sam", lines[l], starts[l]);
+
+        const summary = await reconciler.reconcile("inc1", REF);
+
+        expect(summary).toMatchObject({
+            status: "done",
+            storedTranscript: 5,
+            storedWords: 40,
+            recovered: 2,
+            possibleDuplicates: 0,
+            rebuilt: true,
+        });
+        const recovered = h.store.listUtterances("inc1").filter((u) => u.source === "recovered");
+        expect(recovered.map((u) => [u.speaker, u.text, u.startOffsetSec, u.startedAt])).toEqual([
+            ["Sam", lines[2], starts[2], at(starts[2])],
+            ["Sam", lines[3], starts[3], at(starts[3])],
+        ]);
+        // The rebuild analyzed the whole transcript in spoken order.
+        const lastPass = model.batches.slice(-7).flat();
+        expect(lastPass.indexOf(lines[2])).toBeLessThan(lastPass.indexOf(lines[4]));
+        expect(lastPass.indexOf(lines[3])).toBeLessThan(lastPass.indexOf(lines[4]));
     });
 });
 
