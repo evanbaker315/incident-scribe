@@ -45,7 +45,7 @@ export type CreateIncidentRequest = z.input<typeof CreateIncidentRequestSchema>;
 
 export const StartReplayRequestSchema = z.object({
     /** How much faster than real time the simulation is paced on screen. */
-    speed: z.number().positive().max(100).default(6),
+    speed: z.number().positive().max(100).default(3),
 });
 export type StartReplayRequest = z.input<typeof StartReplayRequestSchema>;
 

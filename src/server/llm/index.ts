@@ -1,4 +1,5 @@
 import type { Env } from "../config/env";
+import type { ScriptedLine } from "./mock";
 import { AnthropicProvider } from "./anthropic";
 import { MockLlmProvider } from "./mock";
 import { LlmError, type LlmProvider } from "./provider";
@@ -52,8 +53,8 @@ export function createLlmProviders(env: Env): LlmProviders {
     };
 }
 
-export function createMockProvider(): MockLlmProvider {
-    return new MockLlmProvider();
+export function createMockProvider(script: ScriptedLine[] = []): MockLlmProvider {
+    return new MockLlmProvider(script);
 }
 
 export type LlmCheck = { ok: true } | { ok: false; reason: string };
@@ -80,6 +81,6 @@ export async function checkLlm(provider: LlmProvider, timeoutMs = 10_000): Promi
 }
 
 export { AnthropicProvider } from "./anthropic";
-export { MockLlmProvider } from "./mock";
+export { MockLlmProvider, type ScriptedLine } from "./mock";
 export { LlmError } from "./provider";
 export type { LlmProvider } from "./provider";

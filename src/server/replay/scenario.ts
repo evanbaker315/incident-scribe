@@ -79,7 +79,7 @@ const SCRIPT: Step[] = [
     // A responder joins after the call has real context: the catch-up moment.
     { at: 78, join: PRIYA },
     { at: 84, chat: PRIYA, text: "joining late, reading the catch-up now" },
-    { at: 92, say: PRIYA, text: "this is priya i can take the customer status page update" },
+    { at: 92, say: PRIYA, text: "this is priya i will take the customer status page update" },
     { at: 102, say: JORDAN, text: "the rollback to version 2.13 is complete" },
     {
         at: 111,

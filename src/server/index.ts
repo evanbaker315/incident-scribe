@@ -2,6 +2,7 @@ import type { Server } from "node:http";
 import type { Capabilities } from "../shared/api";
 import { createServer } from "./app";
 import { liveMode, loadEnv } from "./config/env";
+import { checkLlm, createLlmProviders } from "./llm";
 import type { LlmProvider } from "./llm/provider";
 
 /**
@@ -13,17 +14,30 @@ import type { LlmProvider } from "./llm/provider";
 async function main(): Promise<void> {
     const env = loadEnv();
 
-    // MODEL SEAM: replace with the configured provider (or null with a reason)
-    // once the LLM module is wired. Without a model, live incidents run in
-    // transcript-only mode.
-    const llm: LlmProvider | null = null;
-    const llmStatus: Capabilities["llm"] = {
-        mode: "none",
-        model: null,
-        reason: "model provider not wired yet",
-    };
+    // The model for live incidents. One small call at startup confirms the
+    // key and model work; if not, live incidents run in transcript-only mode
+    // and the dashboard says why. Replay always uses the mock model.
+    const providers = createLlmProviders(env);
+    let llm: LlmProvider | null = providers.llm;
+    let postmortemLlm: LlmProvider | null = providers.postmortemLlm;
+    let llmStatus: Capabilities["llm"] = providers.status;
+    if (llm) {
+        const check = await checkLlm(llm);
+        if (!check.ok) {
+            console.warn(
+                `Model check failed (${check.reason}). Live incidents will be transcript-only.`,
+            );
+            llm = null;
+            postmortemLlm = null;
+            llmStatus = {
+                mode: "none",
+                model: null,
+                reason: `Model check failed: ${check.reason}`,
+            };
+        }
+    }
 
-    const server = createServer({ env, llm, llmStatus });
+    const server = createServer({ env, llm, postmortemLlm, llmStatus });
 
     const webhookListener = server.webhookApp.listen(env.WEBHOOK_PORT, "0.0.0.0");
     const apiListener = server.apiApp.listen(env.APP_PORT, "127.0.0.1");

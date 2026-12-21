@@ -113,6 +113,10 @@ describe("dashboard API", () => {
     it("answers 501 for actions that are not wired, and calls them once they are", async () => {
         const server = makeServer();
         const incident = seedIncident(server, "bot_1");
+        // createServer wires all three; unwire them to check the 501 path.
+        delete server.manual.startReplay;
+        delete server.manual.sendCatchup;
+        delete server.manual.regeneratePostmortem;
 
         for (const [method, path] of [
             ["post", "/api/replay"],
@@ -128,7 +132,7 @@ describe("dashboard API", () => {
             server.store.updateIncident(incident.id, { title: `replay at ${speed}x` });
         const replay = await request(server.apiApp).post("/api/replay").send({});
         expect(replay.status).toBe(201);
-        expect(replay.body.title).toBe("replay at 6x");
+        expect(replay.body.title).toBe("replay at 3x");
     });
 
     it("refuses to delete an incident mid-capture, and deletes it afterwards", async () => {

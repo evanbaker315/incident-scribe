@@ -3,10 +3,17 @@ import express, { type Express } from "express";
 import type { Capabilities } from "../shared/api";
 import { liveMode, publicBaseUrl, type Env } from "./config/env";
 import { createApiApp, type ManualActions } from "./http/api";
+import { Analyzer } from "./incidents/analyzer";
+import { CatchupService } from "./incidents/catchup";
+import { CommandService } from "./incidents/commands";
+import { Finalizer } from "./incidents/finalize";
 import { HookHub } from "./incidents/hooks";
 import { Ingest } from "./incidents/ingest";
 import { BotLifecycle } from "./incidents/lifecycle";
+import type { WorkflowDeps } from "./incidents/ports";
+import { generatePostmortem } from "./incidents/postmortem";
 import { Runtimes } from "./incidents/runtime";
+import { ReplayRunner } from "./replay/runner";
 import { IncidentBus } from "./lib/bus";
 import type { Scheduler } from "./lib/clock";
 import type { LlmProvider } from "./llm/provider";
@@ -64,6 +71,8 @@ export interface IncidentScribeServer {
     webhookApp: Express;
     /** Local listener: dashboard API, SSE and the built dashboard. */
     apiApp: Express;
+    /** Runs the simulated incident. */
+    replay: ReplayRunner;
     /** Recovery work to run once at startup. */
     recover(): Promise<void>;
 }
@@ -124,23 +133,35 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         unmatched: inbox,
     });
 
-    // -----------------------------------------------------------------------
-    // WIRING POINT 1: workflow listeners.
-    // Each module receives { store, bus, runtimes } (WorkflowDeps) and
-    // registers the hooks it needs, e.g.:
-    //     hooks.add(createAnalyzer({ store, bus, runtimes }));
-    //     hooks.add(createCatchup({ store, bus, runtimes }));
-    //     hooks.add(createFinalizer({ store, bus, runtimes }));
-    // -----------------------------------------------------------------------
+    // The incident workflow. Ingest notifies these through the hook hub after
+    // it has stored something; each does its work asynchronously.
+    const deps: WorkflowDeps = { store, bus, runtimes };
+    const analyzer = new Analyzer(deps); //            new utterances -> timeline, actions, situation
+    const catchup = new CatchupService(deps); //       late joiner -> briefing in meeting chat
+    const commands = new CommandService(deps, env.BOT_NAME); // "@scribe ..." in chat -> answer
+    const finalizer = new Finalizer(
+        //                 call ended -> postmortem draft
+        deps,
+        analyzer,
+        (incidentId, status) => generatePostmortem(deps, incidentId, status),
+        (incidentId) => {
+            const botId = store.getIncident(incidentId)?.botId;
+            return botId ? webhookEvents.countPendingForBot(botId) : 0;
+        },
+    );
+    hooks.add(analyzer);
+    hooks.add(catchup);
+    hooks.add(commands);
+    hooks.add(finalizer);
 
-    // -----------------------------------------------------------------------
-    // WIRING POINT 2: actions the dashboard can trigger. Any left undefined
-    // answer 501, e.g.:
-    //     manual.startReplay = (speed) => replay.start(speed);
-    //     manual.sendCatchup = (id) => catchup.sendNow(id);
-    //     manual.regeneratePostmortem = (id) => finalizer.regenerate(id);
-    // -----------------------------------------------------------------------
-    const manual: Partial<ManualActions> = {};
+    const replay = new ReplayRunner({ store, runtimes, ingest });
+
+    // Actions the dashboard can trigger.
+    const manual: Partial<ManualActions> = {
+        startReplay: (speed) => replay.start(speed),
+        sendCatchup: (incidentId) => catchup.sendNow(incidentId),
+        regeneratePostmortem: (incidentId) => finalizer.regenerate(incidentId),
+    };
 
     const capabilities = (): Capabilities => ({
         live: { enabled: live.enabled, reason: live.reason, region: env.RECALL_REGION ?? null },
@@ -178,6 +199,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         inbox,
         lifecycle,
         manual,
+        replay,
         webhookApp,
         apiApp,
         async recover() {

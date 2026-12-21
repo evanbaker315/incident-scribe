@@ -113,14 +113,64 @@ const IMPACT_WORDS = ["error rate", "failing", "customers", "checkout", "decline
 const NEGATIONS = new Set(["not", "no", "isnt", "hasnt", "havent", "wasnt", "never"]);
 const ACTION_STOP_WORDS = new Set(["lets", "also", "but", "because", "then", "okay", "thanks"]);
 
+/**
+ * Hand-written analysis for one known line of a scripted scenario. The replay
+ * scenario supplies these so the simulated incident reads like real model
+ * output. Quotes must be verbatim words from the line: scripted proposals go
+ * through the same safeguards as any other model output.
+ */
+export interface ScriptedLine {
+    /** The utterance text this applies to, as transcribed. */
+    text: string;
+    timeline?: {
+        kind: TimelineEntry["kind"];
+        summary: string;
+        quote: string;
+        hypothesisStatus?: "open" | "confirmed" | "ruled_out";
+    };
+    action?: { description: string; owner: string | null; quote: string };
+    /** The situation after this line. Impact and root cause quotes refer to the line they came from. */
+    situation?: {
+        briefing: string;
+        mitigationStatus: string | null;
+        openQuestions: string[];
+        impact?: { text: string; quote: string; lineText: string };
+        rootCause?: {
+            status: "unknown" | "suspected" | "confirmed";
+            statement: string;
+            quote: string;
+            lineText: string;
+        };
+    };
+}
+
 export class MockLlmProvider implements LlmProvider {
     readonly name = "mock" as const;
-    readonly model = "mock-heuristics";
+    readonly model: string;
+    private readonly script: Map<string, ScriptedLine>;
+
+    /** With a script, known lines get their scripted analysis; anything else uses the heuristics. */
+    constructor(script: ScriptedLine[] = []) {
+        this.script = new Map(script.map((line) => [normalizeText(line.text), line]));
+        this.model = script.length ? "mock-scripted" : "mock-heuristics";
+    }
 
     async analyze(input: AnalyzeInput): Promise<AnalysisProposal> {
         const timeline: TimelineProposal[] = [];
         const actions: ActionProposal[] = [];
+        let scriptedSituation: SituationProposal | null = null;
         for (const utterance of input.utterances) {
+            const scripted = this.script.get(normalizeText(utterance.text));
+            if (scripted) {
+                const proposal = fromScript(scripted, utterance, [
+                    ...input.context,
+                    ...input.utterances,
+                ]);
+                timeline.push(...proposal.timeline);
+                actions.push(...proposal.actions);
+                scriptedSituation = proposal.situation ?? scriptedSituation;
+                continue;
+            }
             const entry = timelineFor(utterance);
             if (entry) {
                 timeline.push(entry);
@@ -129,6 +179,10 @@ export class MockLlmProvider implements LlmProvider {
             if (action) {
                 actions.push(action);
             }
+        }
+        if (this.script.size > 0) {
+            // In scripted mode the situation only changes when a scripted line says so.
+            return { timeline, actions, situation: scriptedSituation };
         }
         return { timeline, actions, situation: situationFor(input, timeline, actions) };
     }
@@ -163,6 +217,76 @@ export class MockLlmProvider implements LlmProvider {
         }
         return input.situation.briefing;
     }
+}
+
+/** Turns one scripted line into proposals that cite the real utterance. */
+function fromScript(
+    line: ScriptedLine,
+    utterance: Utterance,
+    known: Utterance[],
+): {
+    timeline: TimelineProposal[];
+    actions: ActionProposal[];
+    situation: SituationProposal | null;
+} {
+    // Impact and root cause may quote an earlier line; cite whichever utterance said it.
+    const cite = (lineText: string) => {
+        const target = normalizeText(lineText);
+        const match = [...known].reverse().find((u) => normalizeText(u.text) === target);
+        return match ? [match.id] : [utterance.id];
+    };
+    const timeline: TimelineProposal[] = line.timeline
+        ? [
+              {
+                  op: "add",
+                  kind: line.timeline.kind,
+                  summary: line.timeline.summary,
+                  speaker: utterance.speaker,
+                  hypothesisStatus:
+                      line.timeline.kind === "hypothesis"
+                          ? (line.timeline.hypothesisStatus ?? "open")
+                          : null,
+                  evidence: [utterance.id],
+                  quote: line.timeline.quote,
+              },
+          ]
+        : [];
+    const actions: ActionProposal[] = line.action
+        ? [
+              {
+                  op: "add",
+                  description: line.action.description,
+                  owner: line.action.owner,
+                  status: "open",
+                  evidence: [utterance.id],
+                  quote: line.action.quote,
+              },
+          ]
+        : [];
+    const s = line.situation;
+    const situation: SituationProposal | null = s
+        ? {
+              briefing: s.briefing,
+              mitigationStatus: s.mitigationStatus,
+              openQuestions: s.openQuestions,
+              impact: s.impact
+                  ? {
+                        text: s.impact.text,
+                        evidence: cite(s.impact.lineText),
+                        quote: s.impact.quote,
+                    }
+                  : null,
+              rootCause: s.rootCause
+                  ? {
+                        status: s.rootCause.status,
+                        statement: s.rootCause.statement,
+                        evidence: cite(s.rootCause.lineText),
+                        quote: s.rootCause.quote,
+                    }
+                  : { status: "unknown", statement: null, evidence: [], quote: null },
+          }
+        : null;
+    return { timeline, actions, situation };
 }
 
 // ---------------------------------------------------------------------------
