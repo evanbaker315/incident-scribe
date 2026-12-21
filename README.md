@@ -196,6 +196,7 @@ Signature verification is not part of the replay path; it has its own tests.
 
 - **Recall** stores the recording for 24 hours (`retention: {type: "timed", hours: 24}`), with video turned off. To delete it sooner, call [Delete Bot Media](https://docs.recall.ai/reference/bot_delete_media_create).
 - **This app** stores transcripts in `data/incident-scribe.db`. Delete an incident from the dashboard, or delete the file.
+- **Raw webhook bodies** are kept only for debugging. At startup and every hour, `src/server/store/payloadExpiry.ts` replaces them with `{"expired": true}`: after 24 hours for unmatched events (other bots in your Recall workspace) and 7 days for processed ones, configurable with `EXPIRE_UNMATCHED_PAYLOADS_AFTER_HOURS` and `EXPIRE_PROCESSED_PAYLOADS_AFTER_HOURS`. Rows are never deleted, so a late retry is still recognized by its `webhook-id`.
 - **The Anthropic API** receives transcript excerpts and the incident record for analysis.
 - For zero data retention on Recall's side, set `recording_config.retention` to `null` in `src/server/recall/client.ts`. Recall then keeps nothing, so anything the app fails to receive in real time cannot be recovered later. See [Zero Data Retention](https://docs.recall.ai/docs/zero-data-retention).
 
