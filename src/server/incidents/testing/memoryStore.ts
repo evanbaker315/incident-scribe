@@ -1,0 +1,249 @@
+import type {
+    ActionItem,
+    ActivityItem,
+    AnalysisStatus,
+    ChatMessage,
+    Incident,
+    Participant,
+    Postmortem,
+    Situation,
+    TimelineEntry,
+    Utterance,
+} from "../../../shared/domain";
+import type { AnalysisCommit, IncidentStore } from "../ports";
+
+/**
+ * An in-memory IncidentStore for tests. It follows the same contract as the
+ * SQLite store (commitAnalysis is all-or-nothing, the cursor only moves on
+ * success, revisions count up) but makes no attempt at durability.
+ *
+ * Seeding helpers (addIncident, addUtterance, addParticipant) are not part of
+ * the IncidentStore interface; ingest owns those writes in the real app.
+ */
+export class MemoryIncidentStore implements IncidentStore {
+    readonly incidents = new Map<string, Incident>();
+    readonly utterances = new Map<string, Utterance[]>();
+    readonly participants = new Map<string, Participant[]>();
+    readonly timeline = new Map<string, TimelineEntry[]>();
+    readonly actions = new Map<string, ActionItem[]>();
+    readonly situations = new Map<string, Situation>();
+    readonly chat = new Map<string, ChatMessage[]>();
+    readonly postmortems = new Map<string, Postmortem[]>();
+    readonly activity: ActivityItem[] = [];
+    readonly analysis = new Map<
+        string,
+        { cursorSeq: number; revision: number; error: string | null }
+    >();
+    private nextChatId = 1;
+    private nextActivityId = 1;
+
+    constructor(private readonly now: () => string = () => "2026-01-01T00:00:00.000Z") {}
+
+    // -- seeding -----------------------------------------------------------
+
+    addIncident(patch: Partial<Incident> & { id: string }): Incident {
+        const incident: Incident = {
+            title: "Payments API errors",
+            service: "payments-api",
+            severity: null,
+            meetingUrl: null,
+            mode: "replay",
+            state: "recording",
+            stateDetail: null,
+            botId: null,
+            autoCatchup: false,
+            analysisMode: "mock",
+            createdAt: this.now(),
+            recordingStartedAt: this.now(),
+            endedAt: null,
+            ...patch,
+        };
+        this.incidents.set(incident.id, incident);
+        return incident;
+    }
+
+    /** Appends an utterance with the next seq and ID ("U1", "U2", ...). */
+    addUtterance(
+        incidentId: string,
+        speaker: string,
+        text: string,
+        startedAt: string = this.now(),
+    ): Utterance {
+        const list = this.utterances.get(incidentId) ?? [];
+        const seq = list.length + 1;
+        const utterance: Utterance = {
+            id: `U${seq}`,
+            incidentId,
+            seq,
+            participantId: null,
+            speaker,
+            text,
+            startedAt,
+            startOffsetSec: null,
+            endOffsetSec: null,
+        };
+        list.push(utterance);
+        this.utterances.set(incidentId, list);
+        return utterance;
+    }
+
+    addParticipant(incidentId: string, name: string): Participant {
+        const list = this.participants.get(incidentId) ?? [];
+        const participant: Participant = {
+            id: `P${list.length + 1}`,
+            incidentId,
+            name,
+            isHost: false,
+            isBot: false,
+            joinedAt: this.now(),
+            leftAt: null,
+        };
+        list.push(participant);
+        this.participants.set(incidentId, list);
+        return participant;
+    }
+
+    // -- IncidentReader ----------------------------------------------------
+
+    getIncident(id: string): Incident | null {
+        return this.incidents.get(id) ?? null;
+    }
+
+    listUtterances(incidentId: string, afterSeq?: number): Utterance[] {
+        const list = this.utterances.get(incidentId) ?? [];
+        return afterSeq === undefined ? [...list] : list.filter((u) => u.seq > afterSeq);
+    }
+
+    listParticipants(incidentId: string): Participant[] {
+        return [...(this.participants.get(incidentId) ?? [])];
+    }
+
+    listTimeline(incidentId: string): TimelineEntry[] {
+        return [...(this.timeline.get(incidentId) ?? [])];
+    }
+
+    listActions(incidentId: string): ActionItem[] {
+        return [...(this.actions.get(incidentId) ?? [])];
+    }
+
+    getSituation(incidentId: string): Situation | null {
+        return this.situations.get(incidentId) ?? null;
+    }
+
+    listChat(incidentId: string): ChatMessage[] {
+        return [...(this.chat.get(incidentId) ?? [])];
+    }
+
+    getAnalysisStatus(incidentId: string): AnalysisStatus {
+        const state = this.analysis.get(incidentId) ?? { cursorSeq: 0, revision: 0, error: null };
+        const list = this.utterances.get(incidentId) ?? [];
+        return {
+            cursorSeq: state.cursorSeq,
+            lastSeq: list.length > 0 ? list[list.length - 1].seq : 0,
+            revision: state.revision,
+            error: state.error,
+        };
+    }
+
+    getLatestPostmortem(incidentId: string): Postmortem | null {
+        const list = this.postmortems.get(incidentId) ?? [];
+        return list.length > 0 ? list[list.length - 1] : null;
+    }
+
+    // -- AnalysisWriter ----------------------------------------------------
+
+    commitAnalysis(incidentId: string, commit: AnalysisCommit): AnalysisStatus {
+        upsert(this.timeline, incidentId, commit.timeline);
+        upsert(this.actions, incidentId, commit.actions);
+        if (commit.situation) {
+            this.situations.set(incidentId, commit.situation);
+        }
+        const state = this.analysis.get(incidentId) ?? { cursorSeq: 0, revision: 0, error: null };
+        this.analysis.set(incidentId, {
+            cursorSeq: Math.max(state.cursorSeq, commit.cursorSeq),
+            revision: state.revision + 1,
+            error: null,
+        });
+        return this.getAnalysisStatus(incidentId);
+    }
+
+    recordAnalysisError(incidentId: string, message: string): AnalysisStatus {
+        const state = this.analysis.get(incidentId) ?? { cursorSeq: 0, revision: 0, error: null };
+        this.analysis.set(incidentId, { ...state, error: message });
+        return this.getAnalysisStatus(incidentId);
+    }
+
+    // -- WorkflowWriter ----------------------------------------------------
+
+    updateIncident(id: string, patch: Partial<Omit<Incident, "id">>): Incident {
+        const incident = this.incidents.get(id);
+        if (!incident) {
+            throw new Error(`No incident ${id}`);
+        }
+        const updated = { ...incident, ...patch };
+        this.incidents.set(id, updated);
+        return updated;
+    }
+
+    addChatMessage(message: Omit<ChatMessage, "id">): ChatMessage {
+        const stored = { ...message, id: `C${this.nextChatId++}` };
+        const list = this.chat.get(message.incidentId) ?? [];
+        list.push(stored);
+        this.chat.set(message.incidentId, list);
+        return stored;
+    }
+
+    updateChatMessage(
+        id: string,
+        patch: Partial<Pick<ChatMessage, "status" | "error">>,
+    ): ChatMessage {
+        for (const list of this.chat.values()) {
+            const index = list.findIndex((message) => message.id === id);
+            if (index >= 0) {
+                list[index] = { ...list[index], ...patch };
+                return list[index];
+            }
+        }
+        throw new Error(`No chat message ${id}`);
+    }
+
+    savePostmortem(postmortem: Omit<Postmortem, "revision">): Postmortem {
+        const list = this.postmortems.get(postmortem.incidentId) ?? [];
+        const stored: Postmortem = { ...postmortem, revision: list.length + 1 };
+        list.push(stored);
+        this.postmortems.set(postmortem.incidentId, list);
+        return stored;
+    }
+
+    markPostmortemStale(incidentId: string): Postmortem | null {
+        const list = this.postmortems.get(incidentId) ?? [];
+        if (list.length === 0) {
+            return null;
+        }
+        list[list.length - 1] = { ...list[list.length - 1], stale: true };
+        return list[list.length - 1];
+    }
+
+    addActivity(item: Omit<ActivityItem, "id" | "createdAt">): ActivityItem {
+        const stored: ActivityItem = { ...item, id: this.nextActivityId++, createdAt: this.now() };
+        this.activity.push(stored);
+        return stored;
+    }
+}
+
+function upsert<T extends { id: string }>(
+    map: Map<string, T[]>,
+    incidentId: string,
+    rows: T[],
+): void {
+    const list = map.get(incidentId) ?? [];
+    for (const row of rows) {
+        const index = list.findIndex((existing) => existing.id === row.id);
+        if (index >= 0) {
+            list[index] = row;
+        } else {
+            list.push(row);
+        }
+    }
+    map.set(incidentId, list);
+}
