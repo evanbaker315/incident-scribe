@@ -22,7 +22,15 @@ export function openDatabase(filename: string): Db {
     // ON DELETE CASCADE to remove its transcript and derived records.
     db.pragma("foreign_keys = ON");
     db.exec(SCHEMA_SQL);
+    migrate(db);
     return db;
+}
+
+/** Columns added after the first release. Each runs once; a newer database is left as it is. */
+function migrate(db: Db): void {
+    // Recall-side retention chosen for the incident's bot. Incidents created
+    // before this column existed used the 24-hour default.
+    addColumnIfMissing(db, "incidents", "retention", "TEXT NOT NULL DEFAULT 'timed_24h'");
 }
 
 /**

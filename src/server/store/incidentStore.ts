@@ -38,6 +38,8 @@ export interface NewIncident {
     mode: IncidentMode;
     autoCatchup: boolean;
     analysisMode: AnalysisMode;
+    /** Recall-side retention. Defaults to "timed_24h". */
+    retention?: IncidentRetention;
 }
 
 export interface NewUtterance {
@@ -77,6 +79,8 @@ export interface StoreOptions {
 /** How many activity items a snapshot includes. Older ones stay in the database. */
 const SNAPSHOT_ACTIVITY_LIMIT = 200;
 
+type IncidentRetention = NonNullable<Incident["retention"]>;
+
 export class SqliteIncidentStore implements IncidentStore {
     private readonly now: (incidentId: string | null) => number;
 
@@ -96,8 +100,8 @@ export class SqliteIncidentStore implements IncidentStore {
         this.db
             .prepare(
                 `INSERT INTO incidents (id, title, service, severity, meeting_url, mode, state,
-                    auto_catchup, analysis_mode, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 'created', ?, ?, ?)`,
+                    auto_catchup, analysis_mode, retention, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'created', ?, ?, ?, ?)`,
             )
             .run(
                 id,
@@ -108,6 +112,7 @@ export class SqliteIncidentStore implements IncidentStore {
                 input.mode,
                 input.autoCatchup ? 1 : 0,
                 input.analysisMode,
+                input.retention ?? "timed_24h",
                 this.isoNow(id),
             );
         return this.requireIncident(id);
@@ -704,9 +709,9 @@ export class SqliteIncidentStore implements IncidentStore {
 // Row types and mapping between snake_case columns and the domain types
 // ---------------------------------------------------------------------------
 
-// `retention` and `outputs` are added with their features (ZDR, external
-// outputs); until then they are not stored and read back as missing.
-const INCIDENT_COLUMNS: Record<keyof Omit<Incident, "id" | "retention" | "outputs">, string> = {
+// `outputs` is added with its feature (external outputs); until then it is
+// not stored and reads back as missing.
+const INCIDENT_COLUMNS: Record<keyof Omit<Incident, "id" | "outputs">, string> = {
     title: "title",
     service: "service",
     severity: "severity",
@@ -717,6 +722,7 @@ const INCIDENT_COLUMNS: Record<keyof Omit<Incident, "id" | "retention" | "output
     botId: "bot_id",
     autoCatchup: "auto_catchup",
     analysisMode: "analysis_mode",
+    retention: "retention",
     createdAt: "created_at",
     recordingStartedAt: "recording_started_at",
     endedAt: "ended_at",
@@ -734,6 +740,7 @@ interface IncidentRow {
     bot_id: string | null;
     auto_catchup: number;
     analysis_mode: AnalysisMode;
+    retention: IncidentRetention;
     created_at: string;
     recording_started_at: string | null;
     ended_at: string | null;
@@ -752,6 +759,7 @@ function toIncident(row: IncidentRow): Incident {
         botId: row.bot_id,
         autoCatchup: row.auto_catchup === 1,
         analysisMode: row.analysis_mode,
+        retention: row.retention,
         createdAt: row.created_at,
         recordingStartedAt: row.recording_started_at,
         endedAt: row.ended_at,

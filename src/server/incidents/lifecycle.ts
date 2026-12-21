@@ -336,6 +336,7 @@ export class BotLifecycle {
             mode: "live",
             autoCatchup: request.autoCatchup ?? true,
             analysisMode: this.deps.analysisMode,
+            retention: request.zeroDataRetention ? "none" : "timed_24h",
         });
         return this.start(incident.id);
     }
@@ -459,6 +460,7 @@ export class BotLifecycle {
                     incidentId: incident.id,
                     botName: this.deps.botName,
                     publicUrl,
+                    zeroDataRetention: incident.retention === "none",
                 },
                 { scheduler, onRetry: (notice) => this.noteRetry(incident.id, notice) },
             );

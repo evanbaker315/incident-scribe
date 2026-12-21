@@ -3,6 +3,7 @@ import express, { type ErrorRequestHandler, type Express } from "express";
 import type { Capabilities } from "../shared/api";
 import { liveMode, publicBaseUrl, type Env } from "./config/env";
 import { createApiApp, type ManualActions } from "./http/api";
+import { createRetentionRouter } from "./http/retentionRoutes";
 import { Analyzer } from "./incidents/analyzer";
 import { CatchupService } from "./incidents/catchup";
 import { CommandService } from "./incidents/commands";
@@ -12,6 +13,7 @@ import { Ingest } from "./incidents/ingest";
 import { BotLifecycle } from "./incidents/lifecycle";
 import type { WorkflowDeps } from "./incidents/ports";
 import { generatePostmortem } from "./incidents/postmortem";
+import { RecallMedia } from "./incidents/retention";
 import { Runtimes } from "./incidents/runtime";
 import { ReplayRunner } from "./replay/runner";
 import { IncidentBus } from "./lib/bus";
@@ -219,6 +221,9 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         manual,
         dashboardDir:
             options.dashboardDir === undefined ? DEFAULT_DASHBOARD_DIR : options.dashboardDir,
+        routers: [
+            createRetentionRouter({ media: new RecallMedia({ store, bus, runtimes, client }) }),
+        ],
     });
 
     return {

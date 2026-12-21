@@ -10,6 +10,7 @@ import type { Scheduler } from "../lib/clock";
  *   listBotsByIncident  GET  /api/v1/bot/?metadata__incident_id=  find a bot we may have lost track of
  *   sendChatToEveryone  POST /api/v1/bot/{id}/send_chat_message/  post in meeting chat
  *   leaveCall           POST /api/v1/bot/{id}/leave_call/         stop capture
+ *   deleteBotMedia      POST /api/v1/bot/{id}/delete_media/       delete what Recall stored for the bot
  *
  * Retries follow Recall's error guidance (https://docs.recall.ai/reference/errors
  * and https://docs.recall.ai/reference/idempotency):
@@ -65,6 +66,11 @@ export interface CreateBotInput {
     botName: string;
     /** PUBLIC_URL without a trailing slash. Real-time events are sent to /webhooks/recall/realtime under it. */
     publicUrl: string;
+    /**
+     * Zero data retention: Recall stores no recording media for this call
+     * (retention: null). Otherwise media is kept for 24 hours.
+     */
+    zeroDataRetention?: boolean;
 }
 
 const RecallBotSchema = z
@@ -144,7 +150,12 @@ export function buildCreateBotRequest(input: CreateBotInput): Record<string, unk
             // No video: the recording keeps only transcript, participant events
             // and meeting metadata.
             video_mixed_mp4: null,
-            retention: { type: "timed", hours: 24 },
+            // null is zero data retention, which is not the same as leaving the
+            // field out (that applies Recall's default: keep forever). ZDR works
+            // with recallai_streaming only in prioritize_low_latency mode with
+            // language_code "en", which is what this app uses.
+            // https://docs.recall.ai/docs/zero-data-retention
+            retention: input.zeroDataRetention ? null : { type: "timed", hours: 24 },
         },
         chat: {
             on_bot_join: { send_to: "everyone", pin: true, message: CAPTURE_NOTICE },
@@ -237,6 +248,25 @@ export class RecallClient {
             // A fresh key per stop request: Recall caches responses (errors
             // included) against a key for an hour, so a fixed key would replay
             // an earlier "bot not in call yet" error on a later stop.
+            { idempotencyKey: crypto.randomUUID() },
+        );
+    }
+
+    /**
+     * Permanently deletes all recording media Recall stored for the bot
+     * (transcript, participant events, any audio or video). Bot metadata and
+     * the meeting URL are not recording media and follow separate retention.
+     * https://docs.recall.ai/reference/bot_delete_media_create
+     */
+    async deleteBotMedia(botId: string, options: CallOptions): Promise<void> {
+        await this.request(
+            "POST",
+            `/bot/${encodeURIComponent(botId)}/delete_media/`,
+            options,
+            DEFAULT_POLICY,
+            // Deleting twice has the same effect as deleting once, so a resend
+            // after an unknown outcome is safe. A fresh key per request avoids
+            // replaying a cached error from an earlier attempt.
             { idempotencyKey: crypto.randomUUID() },
         );
     }
