@@ -18,7 +18,9 @@
         "typecheck": "tsc --noEmit",
         "lint": "eslint .",
         "format": "prettier --write .",
-        "speaker": "tsx scripts/speaker-bot.ts"
+        "speaker": "tsx scripts/speaker-bot.ts",
+        "ui:check": "tsx scripts/ui-check.ts",
+        "contrast:check": "tsx scripts/contrast-check.ts"
     },
     "dependencies": {
         "@anthropic-ai/sdk": "^1.23.0",
@@ -44,6 +46,7 @@
         "concurrently": "^10.1.0",
         "eslint": "^10.17.0",
         "globals": "^17.15.0",
+        "playwright-core": "^1.66.1",
         "prettier": "^3.10.3",
         "supertest": "^7.3.2",
         "typescript": "^6.0.3",

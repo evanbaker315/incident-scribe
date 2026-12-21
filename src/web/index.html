@@ -5,17 +5,32 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="color-scheme" content="light dark" />
         <title>Incident Scribe</title>
-        <!-- Atkinson Hyperlegible was designed for low-vision readers, which also
-             makes it hold up on a screen-shared, compressed video call. The
-             stylesheet falls back to the system font if this does not load. -->
+        <!-- Apply the saved theme before first paint so a dark-mode reader never
+             sees a white flash. Storage can be blocked (private windows,
+             cleared site data), in which case the system preference applies. -->
+        <script>
+            try {
+                var theme = localStorage.getItem("incident-scribe:theme");
+                if (theme === "light" || theme === "dark") {
+                    document.documentElement.dataset.theme = theme;
+                }
+            } catch (error) {
+                /* storage unavailable: follow the system preference */
+            }
+        </script>
+        <!-- Geist for text, Geist Mono for timestamps, IDs and evidence refs.
+             The stylesheet falls back to the system font if this does not load. -->
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
         <link
             rel="stylesheet"
-            href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:ital,wght@0,400;0,600;0,700;1,400&display=swap"
+            href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400;500&display=swap"
         />
-        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%231f3a8a%27/%3E%3Cpath d=%27M9 10h14M9 16h14M9 22h9%27 stroke=%27white%27 stroke-width=%273%27 stroke-linecap=%27round%27/%3E%3C/svg%3E" />
-</head>
+        <link
+            rel="icon"
+            href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%230159db%27/%3E%3Cpath d=%27M9 10h14M9 16h14M9 22h9%27 stroke=%27white%27 stroke-width=%273%27 stroke-linecap=%27round%27/%3E%3C/svg%3E"
+        />
+    </head>
     <body>
         <div id="root"></div>
         <script type="module" src="./main.tsx"></script>
