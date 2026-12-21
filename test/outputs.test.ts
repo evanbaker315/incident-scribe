@@ -507,14 +507,16 @@ describe("replay", () => {
         expect(regenerated.revision).toBe(2);
         await app.outputs.idle();
 
-        for (const fake of [slack, discord]) {
-            const sent = headlines(fake);
-            expect(sent).toEqual([
-                "[Simulated] Incident Scribe is recording: Payments API elevated errors",
-                "[Simulated] Catch-up posted in the meeting: Payments API elevated errors",
-                "[Simulated] Postmortem draft ready: Payments API elevated errors (revision 1)",
-            ]);
-        }
+        const expected = [
+            "[Simulated] Incident Scribe is recording: Payments API elevated errors",
+            "[Simulated] Catch-up posted in the meeting: Payments API elevated errors",
+            "[Simulated] Postmortem draft ready: Payments API elevated errors (revision 1)",
+        ];
+        expect(headlines(slack)).toEqual(expected);
+        // Discord escapes every bracket; it still displays "[Simulated]".
+        expect(headlines(discord)).toEqual(
+            expected.map((line) => line.replace("[Simulated]", "\\[Simulated\\]")),
+        );
     });
 });
 

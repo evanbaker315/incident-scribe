@@ -16,8 +16,10 @@ import {
  *     the text says;
  *   - @everyone and @here also get a zero-width space so they do not even
  *     look like mentions;
- *   - Markdown links [label](url) are escaped, so a quote from the call cannot
- *     show one address and link to another.
+ *   - every [, ] and \ is backslash-escaped, so a quote from the call cannot
+ *     form a masked link [label](url) that shows one address and goes to
+ *     another. Escaping each character, rather than matching whole links,
+ *     also covers nested brackets like [[label]](url).
  * Text is trimmed to Discord's limits (content 2,000, embed description 4,096).
  */
 
@@ -71,7 +73,11 @@ export class DiscordTarget implements OutputTarget {
 
 /** Neutralizes broadcast mentions and masked links. */
 export function discordEscape(text: string): string {
-    return text
-        .replace(/@(everyone|here)\b/gi, `@${ZERO_WIDTH_SPACE}$1`)
-        .replace(/\[([^\]\n]*)\]\(/g, "\\[$1\\](");
+    return (
+        text
+            .replace(/@(everyone|here)\b/gi, `@${ZERO_WIDTH_SPACE}$1`)
+            // Backslashes too: otherwise "\[" in the input becomes "\\[", an
+            // escaped backslash followed by a live bracket.
+            .replace(/[[\]\\]/g, "\\$&")
+    );
 }
