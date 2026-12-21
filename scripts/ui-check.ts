@@ -10,9 +10,10 @@
  *
  * It runs the simulated incident end to end and exercises every interaction
  * the dashboard adds on top of the data: evidence selection, the replaced
- * entries disclosure, live captions, chat/activity tabs, Jump to latest, the auto catch-up
- * switch, postmortem regeneration, the postmortem page, theme persistence,
- * the severity control and the phone column switcher. Any console error or
+ * entries disclosure, live captions, chat/activity tabs, Jump to latest, the
+ * auto catch-up switch, postmortem regeneration, the postmortem page, editing
+ * and the revision picker, theme persistence, the severity control and the
+ * phone column switcher. Any console error or
  * /api response of 400 or above fails the run. The incident it creates is
  * deleted through the UI at the end (or through the API if a step failed).
  */
@@ -327,6 +328,86 @@ async function main() {
                 await page.waitForURL(/\/incidents\/[^/]+$/);
                 await page.locator(".status-strip").waitFor();
             });
+
+            await step(
+                "edit the postmortem, browse revisions, regenerate as a new draft",
+                async () => {
+                    await page.locator(".postmortem-link").click();
+                    await page.waitForURL(/\/postmortem$/);
+                    await page.locator(".doc-sheet .markdown h1").waitFor();
+                    const meta = page.locator(".doc-toolbar .postmortem-meta");
+                    const base = Number(
+                        /Revision (\d+)/.exec((await meta.textContent()) ?? "")?.[1],
+                    );
+                    assert(base > 0, "no revision number in the toolbar");
+
+                    // Edit: Markdown on one side, the live preview on the other.
+                    await page.getByRole("button", { name: "Edit", exact: true }).click();
+                    const input = page.getByLabel("Markdown");
+                    const original = await input.inputValue();
+                    await input.fill(
+                        `${original}\n## Reviewer note\n\nChecked by the incident commander.\n`,
+                    );
+                    await page
+                        .locator(".editor-preview h2", { hasText: "Reviewer note" })
+                        .waitFor({ timeout: 5_000 });
+                    const saved = page.waitForResponse(
+                        (r) => r.request().method() === "PUT" && r.url().endsWith("/postmortem"),
+                    );
+                    await page.getByRole("button", { name: "Save edit" }).click();
+                    assert((await saved).ok(), "saving the edit failed");
+                    await meta.filter({ hasText: `Revision ${base + 1}, edited` }).waitFor();
+                    await page.locator(".doc-toolbar .status-edited").waitFor();
+                    assert(
+                        await page
+                            .locator(".doc-sheet h2", { hasText: "Reviewer note" })
+                            .isVisible(),
+                        "the saved edit is not shown",
+                    );
+
+                    // An older revision is read-only.
+                    const picker = page.getByTestId("revision-picker");
+                    await picker.selectOption(String(1));
+                    await page.getByText(`Viewing revision 1 of ${base + 1}`).waitFor();
+                    assert(
+                        !(await page
+                            .getByRole("button", { name: "Edit", exact: true })
+                            .isVisible()),
+                        "an older revision offers Edit",
+                    );
+                    assert(
+                        (await page
+                            .locator(".doc-sheet h2", { hasText: "Reviewer note" })
+                            .count()) === 0,
+                        "revision 1 shows the edit",
+                    );
+                    await page.getByRole("button", { name: "Show the latest revision" }).click();
+
+                    // The explicit way back to a generated draft; the edit stays in history.
+                    const posted = page.waitForResponse(
+                        (r) => r.request().method() === "POST" && r.url().endsWith("/postmortem"),
+                    );
+                    await page.getByRole("button", { name: "Regenerate as a new draft" }).click();
+                    assert((await posted).ok(), "regenerate as a new draft failed");
+                    await meta
+                        .filter({ hasText: `Revision ${base + 2}, generated` })
+                        .waitFor({ timeout: 30_000 });
+                    const options = await picker.locator("option").allTextContents();
+                    assert(
+                        options.length === base + 2,
+                        `${options.length} revisions in the picker`,
+                    );
+                    assert(
+                        options.some((o) => o.startsWith(`Revision ${base + 1} · Edited`)),
+                        "the edited revision is missing from the history",
+                    );
+
+                    await page.locator(".back-link").click();
+                    await page.waitForURL(/\/incidents\/[^/]+$/);
+                    await page.locator(".status-strip").waitFor();
+                    return `revision ${base} -> ${base + 1} edited -> ${base + 2} generated`;
+                },
+            );
 
             await step("phone column switcher at 390x844", async () => {
                 const phone = await browser!.newPage({ viewport: { width: 390, height: 844 } });
