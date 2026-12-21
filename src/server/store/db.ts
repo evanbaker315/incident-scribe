@@ -39,6 +39,9 @@ function migrate(db: Db): void {
     // Per-incident opt-in for Slack and Discord posts (off for older incidents).
     addColumnIfMissing(db, "incidents", "post_to_slack", "INTEGER NOT NULL DEFAULT 0");
     addColumnIfMissing(db, "incidents", "post_to_discord", "INTEGER NOT NULL DEFAULT 0");
+    // Recall-side retention chosen for the incident's bot. Incidents created
+    // before this column existed used the 24-hour default.
+    addColumnIfMissing(db, "incidents", "retention", "TEXT NOT NULL DEFAULT 'timed_24h'");
 }
 
 /**

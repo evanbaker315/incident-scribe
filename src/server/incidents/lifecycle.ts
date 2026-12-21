@@ -345,6 +345,7 @@ export class BotLifecycle {
                 slack: (request.postToSlack ?? false) && !!this.deps.outputsConfigured?.slack,
                 discord: (request.postToDiscord ?? false) && !!this.deps.outputsConfigured?.discord,
             },
+            retention: request.zeroDataRetention ? "none" : "timed_24h",
         });
         return this.start(incident.id);
     }
@@ -468,6 +469,7 @@ export class BotLifecycle {
                     incidentId: incident.id,
                     botName: this.deps.botName,
                     publicUrl,
+                    zeroDataRetention: incident.retention === "none",
                 },
                 { scheduler, onRetry: (notice) => this.noteRetry(incident.id, notice) },
             );
