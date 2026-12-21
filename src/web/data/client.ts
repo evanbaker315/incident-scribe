@@ -5,6 +5,7 @@ import {
     IncidentSnapshotSchema,
     type Capabilities,
     type CreateIncidentRequest,
+    type EditPostmortemRequest,
     type IncidentSnapshot,
     type StartReplayRequest,
     type UpdateIncidentRequest,
@@ -146,6 +147,22 @@ export function sendCatchup(id: string): Promise<ChatMessage> {
 
 export function regeneratePostmortem(id: string): Promise<Postmortem> {
     return request("POST", `${incidentPath(id)}/postmortem`, PostmortemSchema);
+}
+
+/** Saves a person's edit. Fails with status 409 if `basedOnRevision` is no longer the latest. */
+export function savePostmortemEdit(id: string, body: EditPostmortemRequest): Promise<Postmortem> {
+    return request("PUT", `${incidentPath(id)}/postmortem`, PostmortemSchema, body);
+}
+
+/** Every revision, generated and edited, oldest first. */
+export function listPostmortems(id: string, signal?: AbortSignal): Promise<Postmortem[]> {
+    return request(
+        "GET",
+        `${incidentPath(id)}/postmortems`,
+        z.array(PostmortemSchema),
+        undefined,
+        signal,
+    );
 }
 
 export function deleteIncident(id: string): Promise<void> {

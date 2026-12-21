@@ -331,9 +331,11 @@ function PostmortemStatus({
                 <Icon name="refresh" />
                 {regenerate.pending
                     ? "Writing draft…"
-                    : postmortem
-                      ? "Regenerate"
-                      : "Generate draft"}
+                    : postmortem?.source === "edited"
+                      ? "Regenerate as a new draft"
+                      : postmortem
+                        ? "Regenerate"
+                        : "Generate draft"}
             </button>
             {regenerate.error && (
                 <p className="form-error" role="alert">
