@@ -12,6 +12,7 @@ import type { CommandRegistry } from "../incidents/commands";
 import type { HookListener } from "../incidents/hooks";
 import { postToMeeting } from "../incidents/meetingChat";
 import type { RecordUpdate, WorkflowDeps } from "../incidents/ports";
+import { RealScheduler, type Scheduler } from "../lib/clock";
 import type {
     ActionChange,
     CommandInput,
@@ -32,6 +33,12 @@ export interface PluginHostOptions {
     /** Where `ctx.log` and plugin failures go. Defaults to the console. */
     log?: (line: string) => void;
     commandTimeoutMs?: number;
+    /**
+     * Times the command timeout. Real time by default, not the incident's
+     * clock: the timeout limits how long outside code may run, and a
+     * simulated incident's virtual clock may run fast or not at all.
+     */
+    timeoutScheduler?: Scheduler;
 }
 
 /**
@@ -50,6 +57,7 @@ export class PluginHost implements HookListener, CommandRegistry {
     private readonly commands = new Map<string, { plugin: Plugin; help: string; args?: string }>();
     private readonly log: (line: string) => void;
     private readonly timeoutMs: number;
+    private readonly timeoutScheduler: Scheduler;
 
     constructor(
         private readonly deps: Pick<WorkflowDeps, "store" | "bus" | "runtimes">,
@@ -58,6 +66,7 @@ export class PluginHost implements HookListener, CommandRegistry {
     ) {
         this.log = options.log ?? ((line) => console.log(line));
         this.timeoutMs = options.commandTimeoutMs ?? COMMAND_TIMEOUT_MS;
+        this.timeoutScheduler = options.timeoutScheduler ?? new RealScheduler();
         this.register();
     }
 
@@ -93,7 +102,7 @@ export class PluginHost implements HookListener, CommandRegistry {
         const run = command.plugin.commands?.[name]?.run;
         if (!run) return 'Unknown command. Try "@scribe help".';
 
-        const scheduler = this.deps.runtimes.get(incidentId).scheduler;
+        const scheduler = this.timeoutScheduler;
         let timer: ReturnType<typeof scheduler.setTimer> | null = null;
         const timeout = new Promise<never>((_, reject) => {
             timer = scheduler.setTimer(this.timeoutMs, () =>

@@ -74,7 +74,10 @@ function setup(plugins: Plugin[], mode: "live" | "replay" = "live") {
         },
     };
     const logs: string[] = [];
-    const host = new PluginHost(h.deps, plugins, { log: (line) => logs.push(line) });
+    const host = new PluginHost(h.deps, plugins, {
+        log: (line) => logs.push(line),
+        timeoutScheduler: h.scheduler,
+    });
     return { h, host, logs, sent };
 }
 
@@ -376,6 +379,23 @@ describe("PluginHost: commands", () => {
             '[broken] command "empty" failed: the command returned no text',
             '[broken] command "hangs" failed: timed out after 10s',
         ]);
+    });
+
+    it("times out on real time, even when a simulated incident's clock is not moving", async () => {
+        const h = createHarness(null); // replay incident on a VirtualScheduler nobody advances
+        const hangs = definePlugin({
+            name: "hangs",
+            description: "",
+            runInReplay: true,
+            commands: { hangs: { help: "", run: () => new Promise<string>(() => undefined) } },
+        });
+        const host = new PluginHost(h.deps, [hangs], {
+            log: () => undefined,
+            commandTimeoutMs: 20,
+        });
+        await expect(host.run("inc1", "hangs", { args: "", asker: "you" })).resolves.toMatch(
+            /failed/,
+        );
     });
 
     it("does not run a plugin's command in a simulated incident unless it opts in", async () => {
