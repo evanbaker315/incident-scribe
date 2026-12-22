@@ -121,3 +121,26 @@ describe("simulated incident", () => {
         expect(second).toEqual(first);
     });
 });
+
+describe("plugins in the simulated incident", () => {
+    it("runs plugins that opt in, and answers their commands (what npm run plugins shows)", async () => {
+        const lines: string[] = [];
+        const app = createServer({
+            env: loadEnv({}),
+            databasePath: ":memory:",
+            llm: null,
+            llmStatus: { mode: "none", model: null, reason: "not configured" },
+            dashboardDir: null,
+            pluginLog: (line) => lines.push(line),
+        });
+        const incident = await app.replay.runToCompletion();
+
+        // Every action in the scripted incident has an owner, so each gets one ticket.
+        const tickets = lines.filter((line) => line.startsWith("[action-tracker] TICKET for "));
+        expect(tickets).toHaveLength(app.store.listActions(incident.id).length);
+        expect(tickets.length).toBeGreaterThan(0);
+        await expect(
+            app.plugins.run(incident.id, "runbook", { args: "", asker: "you" }),
+        ).resolves.toBe("Runbook for payments-api: https://wiki.example.com/runbooks/payments-api");
+    });
+});

@@ -88,6 +88,8 @@ export interface IncidentScribeServer {
     lifecycle: BotLifecycle;
     /** Slack and Discord posts for incidents that opted in. */
     outputs: OutputService;
+    /** The plugins from plugins/index.ts and the @scribe command registry. */
+    plugins: PluginHost;
     /** Actions the API calls for replay, catch-up and postmortem; filled in below. */
     manual: Partial<ManualActions>;
     /** Public listener: Recall webhook routes only. */
@@ -329,6 +331,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         inbox,
         lifecycle,
         outputs,
+        plugins: pluginHost,
         manual,
         replay,
         payloadExpiry,
