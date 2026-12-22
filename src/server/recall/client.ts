@@ -8,7 +8,6 @@ import { StoredTranscriptSchema, TranscriptArtifactSchema } from "./schemas";
  * A small typed client for the Recall.ai endpoints this app calls.
  *
  *   createBot           POST /api/v1/bot/                         send a bot to the meeting
- *   retrieveBot         GET  /api/v1/bot/{id}/                    current bot state
  *   listBotsByIncident  GET  /api/v1/bot/?metadata__incident_id=  find a bot we may have lost track of
  *   sendChatToEveryone  POST /api/v1/bot/{id}/send_chat_message/  post in meeting chat
  *   leaveCall           POST /api/v1/bot/{id}/leave_call/         stop capture
@@ -205,16 +204,6 @@ export class RecallClient {
             body: buildCreateBotRequest(input),
             idempotencyKey: input.incidentId,
         });
-        return RecallBotSchema.parse(body);
-    }
-
-    async retrieveBot(botId: string, options: CallOptions): Promise<RecallBot> {
-        const body = await this.request(
-            "GET",
-            `/bot/${encodeURIComponent(botId)}/`,
-            options,
-            DEFAULT_POLICY,
-        );
         return RecallBotSchema.parse(body);
     }
 
