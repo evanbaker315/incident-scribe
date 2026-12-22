@@ -289,8 +289,22 @@ export class CatchupService {
                 .filter((p) => !p.leftAt)
                 .map((p) => p.id),
         );
+        // Someone who has spoken since joining is already part of the
+        // conversation. This happens when a join waits for context and the
+        // joiner is the one who provides it.
+        const utterances = store.listUtterances(incidentId);
+        const hasSpokenSince = (participant: Participant) =>
+            utterances.some(
+                (u) =>
+                    u.participantId === participant.id &&
+                    Date.parse(u.startedAt) >= Date.parse(participant.joinedAt),
+            );
         for (const [key, entry] of queue.pending) {
-            if (!present.has(entry.participant.id) || entry.expiresAtMs <= now) {
+            if (
+                !present.has(entry.participant.id) ||
+                entry.expiresAtMs <= now ||
+                hasSpokenSince(entry.participant)
+            ) {
                 queue.pending.delete(key);
             }
         }

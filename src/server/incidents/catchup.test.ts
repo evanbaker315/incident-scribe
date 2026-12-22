@@ -5,6 +5,7 @@ import type {
     Participant,
     Situation,
     TimelineEntry,
+    Utterance,
 } from "../../shared/domain";
 import { IncidentBus } from "../lib/bus";
 import { VirtualScheduler } from "../lib/clock";
@@ -105,6 +106,7 @@ function harness(opts: { context?: boolean; failSend?: boolean } = {}) {
                       entry("T2", "mitigation_attempt", "Roll back the last deploy"),
                   ],
         chat: [] as ChatMessage[],
+        utterances: [] as Utterance[],
     };
     const sent: string[] = [];
     const chat: ChatSender = {
@@ -117,6 +119,7 @@ function harness(opts: { context?: boolean; failSend?: boolean } = {}) {
     const store = {
         getIncident: () => state.incident,
         listParticipants: () => state.participants,
+        listUtterances: () => state.utterances,
         getSituation: () => state.situation,
         listTimeline: () => state.timeline,
         listActions: () => [],
@@ -264,6 +267,36 @@ describe("CatchupService", () => {
         ];
         await h.scheduler.advanceBy(DEFAULT_CATCHUP_OPTIONS.contextPollMs);
         expect(h.sent).toHaveLength(1);
+    });
+
+    it("does not brief a waiting joiner who has spoken since joining", async () => {
+        const h = harness({ context: false });
+        await h.scheduler.advanceTo(RECORDING_AT + 60_000);
+        const jordan = {
+            ...person("p1", "Jordan Lee"),
+            joinedAt: new Date(h.scheduler.now()).toISOString(),
+        };
+        h.join(jordan);
+        await h.scheduler.advanceBy(10_000);
+        // The joiner is the one who starts the conversation.
+        h.state.utterances.push({
+            id: "U1",
+            incidentId: "inc-1",
+            seq: 1,
+            participantId: "p1",
+            speaker: "Jordan Lee",
+            text: "we are seeing checkout errors since ten forty",
+            startedAt: new Date(h.scheduler.now()).toISOString(),
+            startOffsetSec: 70,
+            endOffsetSec: 74,
+        });
+        h.state.situation = SITUATION;
+        h.state.timeline = [
+            entry("T1", "observation", "Error rate up"),
+            entry("T2", "hypothesis", "Pool exhaustion"),
+        ];
+        await h.scheduler.advanceBy(DEFAULT_CATCHUP_OPTIONS.contextPollMs * 2);
+        expect(h.sent).toHaveLength(0);
     });
 
     it("drops a waiting join after the wait window if context never arrives", async () => {
