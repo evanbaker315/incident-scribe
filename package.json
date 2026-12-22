@@ -19,6 +19,7 @@
         "lint": "eslint .",
         "format": "prettier --write .",
         "speaker": "tsx scripts/speaker-bot.ts",
+        "plugins": "tsx scripts/plugins.ts",
         "ui:check": "tsx scripts/ui-check.ts",
         "contrast:check": "tsx scripts/contrast-check.ts"
     },

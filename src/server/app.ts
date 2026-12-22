@@ -34,6 +34,9 @@ import { PayloadExpiry } from "./store/payloadExpiry";
 import { OutputDeliveryStore } from "./store/outputDeliveries";
 import { createOutputTargets, OutputService } from "./outputs/service";
 import { WebhookEventStore } from "./store/webhookEvents";
+import { PluginHost, type PluginHostOptions } from "./plugins/host";
+import { plugins as defaultPlugins } from "./plugins";
+import type { Plugin } from "./plugins/plugin";
 
 /**
  * Builds the whole server from its parts. index.ts starts it; tests build it
@@ -62,6 +65,10 @@ export interface ServerOptions {
     now?: () => number;
     /** Built dashboard to serve; null to serve none. Defaults to dist/web. */
     dashboardDir?: string | null;
+    /** Plugins to run. Defaults to the list in plugins/index.ts. */
+    plugins?: Plugin[];
+    /** Where plugin log lines go. Defaults to the console. */
+    pluginLog?: PluginHostOptions["log"];
 }
 
 const DEFAULT_DASHBOARD_DIR = fileURLToPath(new URL("../../dist/web", import.meta.url));
@@ -81,6 +88,8 @@ export interface IncidentScribeServer {
     lifecycle: BotLifecycle;
     /** Slack and Discord posts for incidents that opted in. */
     outputs: OutputService;
+    /** The plugins from plugins/index.ts and the @scribe command registry. */
+    plugins: PluginHost;
     /** Actions the API calls for replay, catch-up and postmortem; filled in below. */
     manual: Partial<ManualActions>;
     /** Public listener: Recall webhook routes only. */
@@ -184,7 +193,11 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
     const deps: WorkflowDeps = { store, bus, runtimes, hooks };
     const analyzer = new Analyzer(deps); //            new utterances -> timeline, actions, situation
     const catchup = new CatchupService(deps); //       late joiner -> briefing in meeting chat
-    const commands = new CommandService(deps, env.BOT_NAME); // "@scribe ..." in chat -> answer
+    // Plugins: "@scribe <command>" and reactions to the call (plugins/index.ts)
+    const pluginHost = new PluginHost(deps, options.plugins ?? defaultPlugins, {
+        log: options.pluginLog,
+    });
+    const commands = new CommandService(deps, env.BOT_NAME, pluginHost); // "@scribe ..." in chat -> answer
     // transcript.done -> fill in lines that never arrived live, rebuild the record
     const reconciler = new Reconciler({ ...deps, store }, client, analyzer);
     const finalizer = new Finalizer(
@@ -206,6 +219,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
     hooks.add(commands);
     hooks.add(finalizer);
     hooks.add(captions);
+    hooks.add(pluginHost);
     hooks.add(outputs); //                              recording, catch-up, postmortem -> Slack/Discord
 
     // Each workflow module keeps timers and small caches per incident. Release
@@ -317,6 +331,7 @@ export function createServer(options: ServerOptions): IncidentScribeServer {
         inbox,
         lifecycle,
         outputs,
+        plugins: pluginHost,
         manual,
         replay,
         payloadExpiry,

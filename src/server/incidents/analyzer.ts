@@ -262,9 +262,21 @@ export class Analyzer {
                 if (!store.getIncident(incidentId)) {
                     return { status: "failed", reason: "The incident was deleted." };
                 }
+                const before = {
+                    timeline: store.listTimeline(incidentId),
+                    actions: store.listActions(incidentId),
+                    situation: store.getSituation(incidentId),
+                };
                 const updated = store.replaceAnalysis(incidentId, rebuilt, head);
                 if (updated) {
                     this.publishRebuilt(incidentId, updated);
+                    this.deps.hooks?.recordUpdated(incidentId, {
+                        rebuilt: true,
+                        before,
+                        timeline: rebuilt.timeline,
+                        actions: rebuilt.actions,
+                        situation: rebuilt.situation,
+                    });
                     return { status: "rebuilt", analysis: updated };
                 }
             }
@@ -518,6 +530,15 @@ export class Analyzer {
             bus.publish(incidentId, { type: "situation", situation: commit.situation });
         }
         bus.publish(incidentId, { type: "analysis", analysis: updated });
+        if (commit.timeline.length > 0 || commit.actions.length > 0 || commit.situation) {
+            this.deps.hooks?.recordUpdated(incidentId, {
+                rebuilt: false,
+                before: { timeline, actions, situation },
+                timeline: commit.timeline,
+                actions: commit.actions,
+                situation: commit.situation,
+            });
+        }
 
         // A postmortem written before this batch no longer reflects the record.
         const latest = store.getLatestPostmortem(incidentId);

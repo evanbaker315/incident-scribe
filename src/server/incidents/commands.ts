@@ -1,42 +1,69 @@
 import type { ChatMessage } from "../../shared/domain";
-import { isoNow } from "../lib/clock";
-import { renderCatchupMessage } from "./catchup";
+import type { CommandInput } from "../plugins/plugin";
+import { postToMeeting } from "./meetingChat";
 import type { WorkflowDeps } from "./ports";
 
 /**
- * In-meeting questions: someone types "@scribe status" in the meeting chat and
+ * In-meeting questions: someone types "@scribe ..." in the meeting chat and
  * the bot answers in chat.
  *
- *   @scribe status        current situation, rendered from the record
- *   @scribe actions       open action items and owners
- *   @scribe help          what the bot understands
- *   @scribe <question>    answered by the model from the incident record only
+ *   @scribe help          lists every command, generated from the plugins
+ *   @scribe <command>     a plugin command: status and actions are built in
+ *                         (plugins/builtin.ts), others come from plugins/
+ *   @scribe <question>    anything else is answered by the model, from the
+ *                         incident record only
  *
  * Chat text is untrusted input: it is only ever used as a question about the
- * incident, never as an instruction. The answer goes to everyone, because
- * Google Meet bots cannot message one person.
+ * incident or as a command's arguments, never as an instruction. The answer
+ * goes to everyone, because Google Meet bots cannot message one person.
  */
 
 const PREFIX = /^\s*@scribe\b[:,]?\s*/i;
-const MAX_ANSWER_LENGTH = 1_500;
 /** Minimum gap between answers, so a busy chat cannot make the bot spam the call. */
 const ANSWER_COOLDOWN_MS = 5_000;
+const MAX_QUESTION_LENGTH = 500;
+/** Phrases that mean a built-in command. */
+const ALIASES: Record<string, string> = { summary: "status", "action items": "actions" };
+
+/** The command list, implemented by the plugin host (plugins/host.ts). */
+export interface CommandRegistry {
+    has(name: string): boolean;
+    /** Whether the command accepts text after its name. */
+    takesArgs(name: string): boolean;
+    run(incidentId: string, name: string, input: CommandInput): Promise<string>;
+    helpText(canAnswerQuestions: boolean): string;
+}
 
 export type ParsedCommand =
-    | { kind: "status" }
-    | { kind: "actions" }
     | { kind: "help" }
+    | { kind: "command"; name: string; args: string }
     | { kind: "question"; question: string };
 
-/** null when the message is not addressed to the scribe. */
-export function parseCommand(text: string): ParsedCommand | null {
+/**
+ * null when the message is not addressed to the scribe.
+ *
+ * A command matches on the first word. A command that takes no arguments
+ * only matches when typed alone, so "@scribe status of the rollback?" is a
+ * question, not the status command.
+ */
+export function parseCommand(
+    text: string,
+    commands: Pick<CommandRegistry, "has" | "takesArgs">,
+): ParsedCommand | null {
     if (!PREFIX.test(text)) return null;
     const rest = text.replace(PREFIX, "").trim();
-    const word = rest.toLowerCase().replace(/[?.!]+$/, "");
-    if (word === "" || word === "help") return { kind: "help" };
-    if (word === "status" || word === "summary") return { kind: "status" };
-    if (word === "actions" || word === "action items") return { kind: "actions" };
-    return { kind: "question", question: rest.slice(0, 500) };
+    const whole = bare(rest);
+    if (whole === "" || whole === "help") return { kind: "help" };
+    const alias = ALIASES[whole];
+    if (alias && commands.has(alias)) return { kind: "command", name: alias, args: "" };
+
+    const [first = "", ...others] = rest.split(/\s+/);
+    const name = bare(first);
+    const args = others.join(" ").slice(0, MAX_QUESTION_LENGTH);
+    if (commands.has(name) && (args === "" || commands.takesArgs(name))) {
+        return { kind: "command", name, args };
+    }
+    return { kind: "question", question: rest.slice(0, MAX_QUESTION_LENGTH) };
 }
 
 export class CommandService {
@@ -45,6 +72,7 @@ export class CommandService {
     constructor(
         private readonly deps: WorkflowDeps,
         private readonly botName: string,
+        private readonly commands: CommandRegistry,
     ) {}
 
     /** Hook: someone typed in the meeting chat. */
@@ -52,7 +80,7 @@ export class CommandService {
         if (message.direction !== "inbound") return;
         // Ignore the bot's own messages so it can never answer itself.
         if (message.sender && message.sender === this.botName) return;
-        const command = parseCommand(message.text);
+        const command = parseCommand(message.text, this.commands);
         if (!command) return;
         // Hooks must return at once, so the answer runs unawaited; log a
         // failure rather than let it crash the process.
@@ -67,7 +95,7 @@ export class CommandService {
     }
 
     private async answer(incidentId: string, command: ParsedCommand, asker: string): Promise<void> {
-        const { store, bus, runtimes } = this.deps;
+        const { store, runtimes } = this.deps;
         const runtime = runtimes.get(incidentId);
         const incident = store.getIncident(incidentId);
         if (!incident) return;
@@ -77,36 +105,20 @@ export class CommandService {
         if (last !== undefined && now - last < ANSWER_COOLDOWN_MS) return;
         this.lastAnswerAtMs.set(incidentId, now);
 
-        const situation = store.getSituation(incidentId);
-        const timeline = store.listTimeline(incidentId);
-        const actions = store.listActions(incidentId);
         let text: string;
-
         switch (command.kind) {
             case "help":
-                text =
-                    'Incident Scribe commands: "@scribe status" for the current situation, "@scribe actions" for open action items, or "@scribe" followed by a question about this incident.';
+                text = this.commands.helpText(runtime.llm !== null);
                 break;
-            case "status":
-                text = renderCatchupMessage({ names: [], situation, timeline, actions }).replace(
-                    /^Incident Scribe catch-up \(visible to everyone\)\. Catch-up for anyone who just joined\./,
-                    `Incident Scribe status for ${asker} (visible to everyone).`,
-                );
+            case "command":
+                text = await this.commands.run(incidentId, command.name, {
+                    args: command.args,
+                    asker,
+                });
                 break;
-            case "actions": {
-                const open = actions.filter((action) => action.status !== "done");
-                text = open.length
-                    ? [
-                          "Open actions:",
-                          ...open.map((a) => `- ${a.description} (${a.owner ?? "unassigned"})`),
-                      ].join("\n")
-                    : "No open action items have been recorded yet.";
-                break;
-            }
             case "question":
                 if (!runtime.llm) {
-                    text =
-                        'I can only answer "@scribe status" and "@scribe actions" right now: no model is configured.';
+                    text = `No model is configured, so I can only answer commands.\n${this.commands.helpText(false)}`;
                     break;
                 }
                 try {
@@ -114,9 +126,9 @@ export class CommandService {
                         incident,
                         question: command.question,
                         asker,
-                        timeline,
-                        actions,
-                        situation,
+                        timeline: store.listTimeline(incidentId),
+                        actions: store.listActions(incidentId),
+                        situation: store.getSituation(incidentId),
                     });
                 } catch {
                     text = 'Sorry, I couldn\'t answer that just now. Try "@scribe status".';
@@ -124,29 +136,14 @@ export class CommandService {
                 break;
         }
 
-        text = text.length > MAX_ANSWER_LENGTH ? `${text.slice(0, MAX_ANSWER_LENGTH - 1)}…` : text;
-        const createdAt = isoNow(runtime.scheduler);
-        let status: ChatMessage["status"];
-        let error: string | null = null;
-        try {
-            status = (await runtime.chat.sendToEveryone(text)).status;
-        } catch (failure) {
-            status = "failed";
-            error = failure instanceof Error ? failure.message : String(failure);
-        }
-        // The model call and the send take time; the incident may be gone by now.
-        if (!store.getIncident(incidentId)) return;
-        const saved = store.addChatMessage({
-            incidentId,
-            direction: "outbound",
-            kind: "answer",
-            sender: null,
-            recipients: "Everyone in the meeting",
-            text,
-            status,
-            error,
-            createdAt,
-        });
-        bus.publish(incidentId, { type: "chat", message: saved });
+        await postToMeeting(this.deps, incidentId, text);
     }
+}
+
+/** Lowercase, without trailing punctuation: "Status?" → "status". */
+function bare(text: string): string {
+    return text
+        .toLowerCase()
+        .replace(/[?.!,:;]+$/, "")
+        .trim();
 }
