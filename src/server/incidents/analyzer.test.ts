@@ -6,6 +6,7 @@ import {
     type LlmProvider,
 } from "../llm/provider";
 import { Analyzer } from "./analyzer";
+import type { RecordUpdate } from "./ports";
 import { createHarness, say } from "./testing/fixtures";
 
 /** A provider whose analyze() behavior each test scripts. */
@@ -285,5 +286,62 @@ describe("Analyzer in transcript-only mode", () => {
         await h.scheduler.advanceBy(60_000);
         expect(h.events).toEqual([]);
         expect(await analyzer.drain("inc1", 1_000)).toMatchObject({ drained: false });
+    });
+});
+
+describe("Analyzer record updates", () => {
+    function recordingHooks() {
+        const updates: RecordUpdate[] = [];
+        return {
+            updates,
+            hooks: {
+                catchupSent: () => undefined,
+                postmortemSaved: () => undefined,
+                reconciliationFinished: () => undefined,
+                recordUpdated: (_incidentId: string, update: RecordUpdate) => {
+                    updates.push(update);
+                },
+            },
+        };
+    }
+
+    it("announces each committed batch with the record as it was before", async () => {
+        const provider = new ScriptedProvider(async (input) => observe(input));
+        const h = createHarness(provider);
+        const { updates, hooks } = recordingHooks();
+        const analyzer = new Analyzer({ ...h.deps, hooks });
+
+        say(h, "Sam", "the error rate is at 30");
+        analyzer.utteranceAdded("inc1");
+        await h.scheduler.advanceBy(5_000);
+        say(h, "Sam", "now it is at 40");
+        analyzer.utteranceAdded("inc1");
+        await h.scheduler.advanceBy(5_000);
+
+        expect(updates).toHaveLength(2);
+        expect(updates[0]).toMatchObject({ rebuilt: false, before: { timeline: [] } });
+        expect(updates[0].timeline.map((e) => e.id)).toEqual(["T1"]);
+        expect(updates[1].before.timeline.map((e) => e.id)).toEqual(["T1"]);
+        expect(updates[1].timeline.map((e) => e.id)).toEqual(["T2"]);
+    });
+
+    it("announces a rebuild with the whole new record and the old one as before", async () => {
+        const provider = new ScriptedProvider(async (input) => observe(input));
+        const h = createHarness(provider);
+        const { updates, hooks } = recordingHooks();
+        const analyzer = new Analyzer({ ...h.deps, hooks });
+
+        say(h, "Sam", "the error rate is at 30");
+        analyzer.utteranceAdded("inc1");
+        await h.scheduler.advanceBy(5_000);
+        const outcome = await analyzer.rebuildAfter("inc1", () => undefined);
+
+        expect(outcome.status).toBe("rebuilt");
+        const rebuild = updates.at(-1);
+        expect(rebuild?.rebuilt).toBe(true);
+        expect(rebuild?.before.timeline.map((e) => e.summary)).toEqual([
+            "Said: the error rate is at 30",
+        ]);
+        expect(rebuild?.timeline.map((e) => e.summary)).toEqual(["Said: the error rate is at 30"]);
     });
 });

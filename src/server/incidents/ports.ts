@@ -232,6 +232,33 @@ export interface WorkflowHooks {
     reconciliationFinished(incidentId: string, summary: ReconciliationSummary): void;
     /** Recall finished its stored transcript of the call (transcript.done). */
     transcriptDone(incidentId: string, ref: TranscriptRef): void;
+    /**
+     * The analyzer stored new or changed timeline entries, actions or
+     * situation. Plugins turn this into actionChanged, timelineEntryAdded and
+     * rootCauseChanged (plugins/host.ts).
+     */
+    recordUpdated(incidentId: string, update: RecordUpdate): void;
+}
+
+/** The incident record as it was before an analysis update. */
+export interface RecordSnapshot {
+    timeline: TimelineEntry[];
+    actions: ActionItem[];
+    situation: Situation | null;
+}
+
+/**
+ * One analysis update. A live batch carries only the rows it wrote. A rebuild
+ * (after transcript recovery) carries the whole new record with new IDs, so a
+ * listener has to match rebuilt rows to `before` by content, not by ID.
+ */
+export interface RecordUpdate {
+    rebuilt: boolean;
+    before: RecordSnapshot;
+    timeline: TimelineEntry[];
+    actions: ActionItem[];
+    /** The new situation, or null when this update left it unchanged. */
+    situation: Situation | null;
 }
 
 /** What ingest knows about a join beyond the participant itself. */
@@ -257,8 +284,11 @@ export interface WorkflowDeps {
     runtimes: RuntimeRegistry;
     /**
      * Lets a workflow module announce its own results (catch-up sent,
-     * postmortem saved, reconciliation finished) to other modules, such as
-     * external outputs.
+     * postmortem saved, reconciliation finished, record updated) to other
+     * modules, such as external outputs and plugins.
      */
-    hooks?: Pick<WorkflowHooks, "catchupSent" | "postmortemSaved" | "reconciliationFinished">;
+    hooks?: Pick<
+        WorkflowHooks,
+        "catchupSent" | "postmortemSaved" | "reconciliationFinished" | "recordUpdated"
+    >;
 }
