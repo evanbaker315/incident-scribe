@@ -47,10 +47,6 @@ function ServerStatus() {
     return (
         <ul className="nav-status" aria-label="Server status">
             <li className="chip" title={live.enabled ? undefined : (live.reason ?? undefined)}>
-                <span
-                    className={`chip-dot ${live.enabled ? "dot-success" : "dot-off"}`}
-                    aria-hidden="true"
-                />
                 {live.enabled ? (
                     <>
                         Live capture
@@ -67,10 +63,6 @@ function ServerStatus() {
                 className="chip"
                 title={llm.mode === "anthropic" ? undefined : (llm.reason ?? undefined)}
             >
-                <span
-                    className={`chip-dot ${llm.mode === "anthropic" ? "dot-success" : "dot-off"}`}
-                    aria-hidden="true"
-                />
                 {llm.mode === "anthropic" ? (
                     <>
                         Analysis

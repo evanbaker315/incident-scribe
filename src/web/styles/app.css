@@ -203,14 +203,6 @@ time,
     border-radius: 50%;
 }
 
-.dot-success {
-    background: var(--success);
-}
-
-.dot-off {
-    background: var(--muted);
-}
-
 .dot-danger {
     background: var(--rec);
 }
@@ -660,7 +652,6 @@ fieldset:disabled .segment input {
 
 .tone-recording .state-dot {
     background: var(--rec);
-    animation: rec-pulse 1.6s var(--ease-out) infinite;
 }
 
 .tone-waiting .state-dot {
@@ -743,28 +734,6 @@ fieldset:disabled .segment input {
     color: var(--danger);
 }
 
-.sim-banner {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    padding: 7px 14px 7px 8px;
-    border-radius: var(--radius-card);
-    background: var(--sim-bg);
-    color: var(--sim-ink);
-    font-size: var(--text-sm);
-}
-
-.sim-pill {
-    flex: none;
-    padding: 3px 10px;
-    border-radius: var(--radius-pill);
-    background: var(--sim-pill-bg);
-    color: var(--sim-pill-ink);
-    font-size: var(--text-xs);
-    font-weight: 600;
-    letter-spacing: 0.06em;
-}
-
 /* ---------- Cards ---------- */
 
 .card {
@@ -826,10 +795,6 @@ fieldset:disabled .segment input {
     text-wrap: pretty;
 }
 
-.replay-card {
-    background-image: linear-gradient(180deg, var(--primary-50), var(--surface) 55%);
-}
-
 /* The simulation card is shorter than the form beside it; keep its button
    right under the preview instead of pinned to the bottom of the card. */
 .replay-card .form-actions {
@@ -854,19 +819,16 @@ fieldset:disabled .segment input {
     display: grid;
     gap: 2px;
     margin: 0;
-    padding: 14px 16px 14px 38px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-card);
-    background: var(--surface);
+    padding: 4px 0 4px 22px;
     list-style: none;
 }
 
 .preview-rail::before {
     content: "";
     position: absolute;
-    left: 22px;
-    top: 26px;
-    bottom: 26px;
+    left: 6px;
+    top: 16px;
+    bottom: 16px;
     width: 1px;
     background: var(--line);
 }
@@ -1080,7 +1042,6 @@ fieldset:disabled .segment input {
 
 .capture-chip.tone-recording .capture-dot {
     background: var(--rec);
-    animation: rec-pulse 1.6s var(--ease-out) infinite;
 }
 
 .capture-chip.tone-waiting {
@@ -1535,17 +1496,10 @@ fieldset:disabled .segment input {
 
 .quote {
     display: block;
-    margin-top: 6px;
-    padding: 5px 10px;
-    border-radius: 8px;
-    background: var(--surface-sunk);
-    color: var(--ink-2);
+    margin-top: 4px;
+    color: var(--muted);
     font-size: var(--text-sm);
     line-height: 1.45;
-}
-
-.claim-selected .quote {
-    background: var(--surface);
 }
 
 .evidence-refs {
@@ -2321,16 +2275,6 @@ fieldset:disabled .segment input {
     }
 }
 
-@keyframes rec-pulse {
-    0% {
-        box-shadow: 0 0 0 0 color-mix(in srgb, var(--rec) 55%, transparent);
-    }
-    70%,
-    100% {
-        box-shadow: 0 0 0 7px color-mix(in srgb, var(--rec) 0%, transparent);
-    }
-}
-
 .utterance,
 .rail-item,
 .action-list > li,
@@ -2793,7 +2737,9 @@ fieldset:disabled .segment input {
 
 .strip-outputs:has(> .strip-empty) {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
+    row-gap: 2px;
 }
 
 .outputs-summary {

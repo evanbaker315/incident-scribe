@@ -38,7 +38,7 @@ const MINIMUM: Record<Kind, number> = { text: 4.5, large: 3, ui: 3 };
 const PAGE_SURFACES = ["canvas", "canvas-wash", "surface", "surface-tint"];
 
 /** Text tokens that only ever appear on their own paired background. */
-const PAIRED_ONLY = /^(on-primary|on-danger|sim-ink|sim-pill-ink|avatar-\d-ink)$/;
+const PAIRED_ONLY = /^(on-primary|on-danger|sim-ink|avatar-\d-ink)$/;
 
 /** Text inside a container whose background is set by an ancestor rule. */
 const NESTED: Pair[] = [
@@ -66,7 +66,7 @@ const NESTED: Pair[] = [
     { fg: "warn-ink", bg: "warn-bg", kind: "text", where: "admit callout, warn alerts" },
     { fg: "danger", bg: "danger-bg", kind: "text", where: "errors, recording chip" },
     { fg: "success-ink", bg: "success-bg", kind: "text", where: "complete chip" },
-    { fg: "sim-ink", bg: "sim-bg", kind: "text", where: "simulation banner" },
+    { fg: "sim-ink", bg: "sim-bg", kind: "text", where: "Simulated pill" },
     // Buttons: white text across the whole gradient and in every state.
     ...["primary-top", "primary-bottom", "primary-hover", "primary-press"].map((bg) => ({
         fg: "on-primary",

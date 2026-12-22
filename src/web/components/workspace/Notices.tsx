@@ -39,18 +39,18 @@ export function Notices({
     return (
         <div className="notices">
             {simulated && (
-                <p className="sim-banner">
-                    <span className="sim-pill">SIMULATION</span>
+                <p className="alert alert-info sim-banner">
+                    <Icon name="info" />
                     {replayPosts ? (
                         <span data-testid="sim-banner-outputs">
-                            Not a live Recall connection. Nothing is sent to the meeting, but
-                            updates are posted to {configuredTargetsText(capabilities)}, prefixed
-                            [Simulated] (REPLAY_SEND_OUTPUTS=1).
+                            Simulated incident, not a live Recall connection. Nothing is sent to the
+                            meeting, but updates are posted to {configuredTargetsText(capabilities)}
+                            , prefixed [Simulated] (REPLAY_SEND_OUTPUTS=1).
                         </span>
                     ) : (
                         <span>
-                            Not a live Recall connection. Nothing is sent to the meeting or anywhere
-                            else.
+                            Simulated incident, not a live Recall connection. Nothing is sent to the
+                            meeting or anywhere else.
                         </span>
                     )}
                 </p>

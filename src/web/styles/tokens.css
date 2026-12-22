@@ -67,11 +67,9 @@
     --rec: light-dark(#e5484d, #ff6369);
     --rec-bg: light-dark(#fdeced, #3b1a22);
 
-    /* Simulation banner: navy in light, a deep blue in dark. */
+    /* "Simulated" pill: navy in light, a deep blue in dark. */
     --sim-bg: light-dark(#011636, #182c55);
     --sim-ink: light-dark(#ffffff, #f1f1f2);
-    --sim-pill-bg: light-dark(#ffffff, #f1f1f2);
-    --sim-pill-ink: light-dark(#011636, #0b1220);
 
     /* Timeline kinds: dots on the rail, always next to a text label. */
     --kind-observation: light-dark(#7d8796, #8f9bb0);

@@ -38,7 +38,8 @@ export function IncidentHeader({ snapshot }: { snapshot: IncidentSnapshot }) {
                     <h1>{incident.title}</h1>
                     <p className="incident-meta">
                         <SeverityBadge severity={incident.severity} />
-                        <ModeBadge mode={incident.mode} />
+                        {/* A simulated incident says so in the notice above the title. */}
+                        {incident.mode === "live" && <ModeBadge mode={incident.mode} />}
                         <ZdrPill incident={incident} />
                         <span className="meta-service">{incident.service ?? "No service set"}</span>
                         <span className="muted">
