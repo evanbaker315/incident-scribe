@@ -23,12 +23,13 @@ import type { JoinInfo, WorkflowDeps } from "./ports";
  * cannot_direct_message_non_zoom_participant), so the briefing is public and
  * says so.
  *
- * Meet gives someone a new participant ID each time they rejoin, so a dropped
- * connection would look like a new late joiner. Signed-in users also carry a
- * static participant ID that survives rejoins; people are remembered as
- * briefed by that ID when it is present. Guests have none, so a guest who
- * rejoins counts as new, and the cooldown between briefings is what keeps
- * that from turning into repeated messages.
+ * Someone who was already in the call (the same participant ID coming back,
+ * or the same signed-in user's static ID) is not briefed again on rejoin. On
+ * Meet a rejoin sometimes keeps the participant ID and sometimes gets a new
+ * one; signed-in users also carry a static ID that survives rejoins. Guests
+ * have none, so a guest who rejoins with a new ID counts as new, and the
+ * cooldown between briefings is what keeps that from turning into repeated
+ * messages.
  */
 
 export interface CatchupOptions {
@@ -95,7 +96,7 @@ export function decideCatchup(args: {
 
 /**
  * Who a briefing was for: the static ID of a signed-in user, which survives a
- * rejoin, or else the participant ID, which does not.
+ * rejoin, or else the participant ID, which may not.
  */
 export function briefingKey(participant: Participant): string {
     return participant.stableId ? `stable:${participant.stableId}` : `id:${participant.id}`;

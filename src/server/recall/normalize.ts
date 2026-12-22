@@ -10,13 +10,14 @@ import {
 /**
  * Translates verified Recall payloads into the app's own event types.
  *
- * This is the only place that knows Recall's wire format. Everything
- * downstream (ingest, analysis, replay) works with RecallInbound, so a change
- * in a Recall payload is a change in this file and schemas.ts only.
+ * Together with schemas.ts, this is where Recall's webhook payloads are read
+ * (client.ts handles the REST API's responses). Everything downstream
+ * (ingest, analysis, replay) works with RecallInbound, so a change in a
+ * Recall webhook payload is a change in this file and schemas.ts only.
  */
 
 export interface ParticipantRef {
-    /** Recall's participant ID as a string. Changes when someone rejoins on Meet. */
+    /** Recall's participant ID as a string. On Meet, a rejoin may keep it or get a new one. */
     id: string;
     /**
      * Google Meet's static participant ID when the person is signed in; it

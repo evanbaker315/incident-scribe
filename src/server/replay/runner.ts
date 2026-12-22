@@ -17,7 +17,10 @@ import { SCRIPTED_ANALYSIS } from "./scriptedAnalysis";
  * virtual clock, the deterministic mock model, and a chat sender that only
  * records), then feeds the scenario's Recall-shaped payloads through
  * normalizeRecallEvent() and Ingest, the same path a verified live webhook
- * takes. Signature verification is the one step skipped; it has its own tests.
+ * takes after the webhook inbox. The inbox itself is skipped: no signature
+ * check, no stored pending row, no per-bot queue (events are applied in
+ * order) and no bot-to-incident matching (the incident is known). Those have
+ * their own tests.
  *
  * Time: before each event, the virtual clock is moved to that event's
  * simulated time, firing any batching, catch-up or finalizer timers that came

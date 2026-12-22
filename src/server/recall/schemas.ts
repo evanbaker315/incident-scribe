@@ -25,7 +25,7 @@ const TimestampSchema = z.object({
 });
 
 export const RecallParticipantSchema = z.object({
-    /** Platform participant ID. On Google Meet it changes when someone rejoins. */
+    /** Platform participant ID. On Google Meet a rejoin may keep it or get a new one. */
     id: z.number().nullable(),
     name: z.string().nullable(),
     is_host: z.boolean().nullish(),
