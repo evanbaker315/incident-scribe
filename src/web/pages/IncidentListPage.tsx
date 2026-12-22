@@ -35,8 +35,9 @@ export function IncidentListPage() {
                     <div className="start-card-heading">
                         <h2>Try the simulated incident</h2>
                         <p className="muted">
-                            Runs a recorded payments outage through the same pipeline as a live
-                            call. Nothing joins a real meeting and no chat messages are sent.
+                            Runs a scripted payments outage, with simulated Recall events and model
+                            responses, through the same pipeline as a live call. Nothing joins a
+                            real meeting and no chat messages are sent.
                             {capabilities?.outputs?.replaySendsOutputs &&
                                 ` Updates are posted to ${configuredTargetsText(capabilities)}, prefixed [Simulated].`}
                         </p>
