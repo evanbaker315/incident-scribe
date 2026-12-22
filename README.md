@@ -33,7 +33,7 @@ When the call ends, the postmortem draft is written from the same evidence-linke
 
 ## Why incident response
 
-Incident calls are spontaneous, people come and go, and facts change minute to minute. The useful moment for a scribe is _during_ the call, not after it. Recall customers such as [Rootly](https://www.recall.ai/customers/rootly) and [incident.io](https://www.recall.ai/customers/incident-io) capture incident-call context with Recall. This repo is a small, readable starting point for a developer building that kind of feature into an incident-management or internal on-call tool.
+Incident calls are spontaneous, people come and go, and facts change minute to minute. The useful moment for a scribe is _during_ the call, not after it. Incident-management and on-call products already use Recall to capture what happens on incident calls ([customer stories](https://www.recall.ai/customers)). This repo is a small, readable starting point for a developer building that kind of feature into an incident-management or internal on-call tool.
 
 ## Make it yours
 
