@@ -37,7 +37,59 @@ Incident calls are spontaneous, people come and go, and facts change minute to m
 
 ## Make it yours
 
-<!-- plugins section: filled in separately -->
+Add a feature in one file. A plugin can answer its own `@scribe` command in meeting chat, react to what happens in the call, or both.
+
+```ts
+// src/server/plugins/examples/runbook.ts
+import { definePlugin } from "../plugin";
+
+export const runbook = definePlugin({
+    name: "runbook",
+    description: "Links the runbook for the incident's service.",
+    runInReplay: true, // it only replies in chat
+    commands: {
+        runbook: {
+            help: "link to this service's runbook",
+            run: (ctx) => {
+                const service = ctx.incident.service ?? "general";
+                return `Runbook for ${service}: https://wiki.example.com/runbooks/${encodeURIComponent(service)}`;
+            },
+        },
+    },
+});
+```
+
+List it in [`src/server/plugins/index.ts`](src/server/plugins/index.ts):
+
+```ts
+export const plugins: Plugin[] = [builtinCommands, runbook, actionTracker];
+```
+
+Try it against the simulated incident, with no credentials and no meeting (about a second):
+
+```sh
+npm run plugins -- runbook
+```
+
+In a live call, type `@scribe runbook` in the meeting chat; `@scribe help` lists every command. The second example, [`actionTracker.ts`](src/server/plugins/examples/actionTracker.ts), reacts instead of answering: it files a ticket whenever an action item gets an owner, including when someone takes it minutes after it was first said.
+
+| Event (`on: { ... }`)                  | When                                                                    |
+| -------------------------------------- | ----------------------------------------------------------------------- |
+| `utteranceAdded`                       | A finalized transcript line arrives (sensitive: it is what people said) |
+| `participantJoined`, `participantLeft` | Someone joins or leaves                                                 |
+| `chatReceived`                         | Someone types in the meeting chat                                       |
+| `stateChanged`                         | Capture state changes: recording, ended, failed                         |
+| `actionChanged`                        | An action item is recorded (`previous` is null) or changes, e.g. owner  |
+| `timelineEntryAdded`                   | A new observation, hypothesis, decision or mitigation                   |
+| `rootCauseChanged`                     | The root cause moves, e.g. from unknown to suspected                    |
+| `postmortemSaved`                      | A postmortem revision is saved                                          |
+
+Every handler and command gets `ctx`: the `incident`, its `mode` (`"live"` or `"replay"`), `record()` (situation, timeline and actions), `say(text)` to post in the meeting, `log(message)`, and `now()` from the incident's clock. The full API, with comments, is [`src/server/plugins/plugin.ts`](src/server/plugins/plugin.ts).
+
+- **Simulated incidents.** Plugins don't run in the simulation unless they set `runInReplay: true`. The simulation fakes Recall's events, the model and chat sends; it can't fake what your own code does. A plugin that calls Jira or PagerDuty should leave it off, or check `ctx.mode === "live"`.
+- **Failures and delivery.** Handlers run after the event is stored and never delay capture. One that throws is logged and skipped. A command that fails or takes over 10 seconds gets a short error reply in chat. Delivery is best-effort: after a crash or restart, an event can be missed or repeated, so make external calls idempotent.
+
+Other ways to extend the app (another model provider, starting incidents from your paging tool, another store or output channel) are in [docs/extending.md](docs/extending.md).
 
 ## What Recall does and what this app does
 
@@ -72,13 +124,13 @@ Incident analysis (turning transcript into structured incident data) happens in 
                      ▼
                SQLite (data/incident-scribe.db)
                      │
-      ┌──────────────┼───────────────┬──────────────────┐
-      ▼              ▼               ▼                  ▼
-  analyzer       catch-up        @scribe            finalizer
- (model, in     (late joiners)   (chat questions)   (postmortem when
-  batches)                                           the call ends)
-      │              │               │                  │
-      ▼              └───── Recall Send Chat ◀──────────┘
+      ┌──────────────┼───────────────┬──────────────────┬───────────────┐
+      ▼              ▼               ▼                  ▼               ▼
+  analyzer       catch-up        @scribe            finalizer        plugins
+ (model, in     (late joiners)   (chat commands     (postmortem when (your code:
+  batches)                        and questions)     the call ends)   commands and
+      │              │               │                  │             reactions)
+      ▼              └───── Recall Send Chat ◀──────────┴───────────────┘
   Anthropic API
                      │
                      ▼
@@ -102,6 +154,7 @@ The webhook listener and the dashboard API are separate listeners on purpose. On
 | 9. Write the postmortem when the call ends                  | [`src/server/incidents/finalize.ts`](src/server/incidents/finalize.ts), [`src/server/incidents/postmortem.ts`](src/server/incidents/postmortem.ts)             |
 | 10. Optionally mirror updates to Slack or Discord           | [`src/server/outputs/service.ts`](src/server/outputs/service.ts)                                                                                               |
 | 11. Fill in lines lost live from Recall's stored transcript | [`src/server/incidents/reconcile.ts`](src/server/incidents/reconcile.ts), [`src/server/incidents/transcriptMatch.ts`](src/server/incidents/transcriptMatch.ts) |
+| 12. Run your plugins: commands and reactions to the call    | [`src/server/plugins/index.ts`](src/server/plugins/index.ts), [`src/server/plugins/host.ts`](src/server/plugins/host.ts)                                       |
 
 [`src/server/incidents/ports.ts`](src/server/incidents/ports.ts) describes the interfaces between these steps.
 
@@ -211,11 +264,13 @@ Optional Slack and Discord updates: see [docs/outputs.md](docs/outputs.md).
 - [Dashboard features](docs/dashboard-features.md): live captions, the Diagnostics tab and editing the postmortem.
 - [Privacy and data](docs/privacy-and-retention.md): what Recall, this app and the Anthropic API store, and zero data retention.
 - [Reliability](docs/reliability.md): recovering transcript lines lost live from Recall's stored transcript.
+- [Extending](docs/extending.md): plugins in more depth, and the other extension points.
 
 ## Development
 
 ```sh
 npm test           # unit and integration tests
+npm run plugins    # run your plugins against the simulated incident
 npm run typecheck
 npm run lint
 npm run build

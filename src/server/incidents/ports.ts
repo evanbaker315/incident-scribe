@@ -27,6 +27,7 @@ import type { LlmProvider } from "../llm/provider";
  *   5. incidents/catchup.ts brief people who join late, in meeting chat
  *   6. incidents/finalize.ts   when the call ends, write the postmortem
  *   7. incidents/reconcile.ts  after transcript.done, fill in lines lost live
+ *   8. plugins/host.ts      run plugins: @scribe commands and reactions to the call
  *
  * Each module depends on these interfaces, not on each other, so each can be
  * tested on its own with an in-memory store and a VirtualScheduler.

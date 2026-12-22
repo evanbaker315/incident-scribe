@@ -20,6 +20,7 @@ Other regions: `us-east-1`, `eu-central-1`, `ap-northeast-1`. Use the same regio
 npm install        # Node 22.12+ (see .nvmrc)
 npm run dev        # server and dashboard with reload
 npm test           # unit and integration tests
+npm run plugins    # run plugins against the simulated incident
 npm run typecheck
 npm run lint
 npm run build
@@ -31,6 +32,7 @@ npm run build
 - `src/server/recall/` everything that knows Recall's wire format: API client, webhook verification, payload schemas, normalization into app events. Nothing outside this folder imports Recall payload types.
 - `src/server/incidents/` the incident workflow: ingest, analysis, catch-up, lifecycle, postmortem.
 - `src/server/llm/` the model provider interface, the Anthropic implementation and the deterministic mock.
+- `src/server/plugins/` plugins: `@scribe` commands and reactions to the call. The API is `plugins/plugin.ts`; the list that runs is `plugins/index.ts`.
 - `src/server/store/` SQLite schema and data access.
 - `src/server/replay/` the simulated incident.
 - `src/server/http/` local API and Server-Sent Events.
