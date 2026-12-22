@@ -71,7 +71,7 @@ Try it against the simulated incident, with no credentials and no meeting (about
 npm run plugins -- runbook
 ```
 
-In a live call, type `@scribe runbook` in the meeting chat; `@scribe help` lists every command. The second example, [`actionTracker.ts`](src/server/plugins/examples/actionTracker.ts), reacts instead of answering: it files a ticket whenever an action item gets an owner, including when someone takes it minutes after it was first said.
+In a live call, type `@scribe runbook` in the meeting chat; `@scribe help` lists every command. The second example, [`actionTracker.ts`](src/server/plugins/examples/actionTracker.ts), reacts instead of answering: it logs a ticket whenever an action item gets an owner, including when someone takes it minutes after it was first said. Replace the log line with a call to your tracker.
 
 | Event (`on: { ... }`)                  | When                                                                    |
 | -------------------------------------- | ----------------------------------------------------------------------- |
@@ -91,17 +91,31 @@ Every handler and command gets `ctx`: the `incident`, its `mode` (`"live"` or `"
 
 Other ways to extend the app (another model provider, starting incidents from your paging tool, another store or output channel) are in [docs/extending.md](docs/extending.md).
 
+## Building something else with Recall?
+
+The Recall integration and the meeting-level plugin events aren't incident-specific, so they can start other meeting apps too.
+
+| If you're building…              | Start with                                                                                   |
+| -------------------------------- | -------------------------------------------------------------------------------------------- |
+| A real-time transcription app    | `utteranceAdded` in [`plugin.ts`](src/server/plugins/plugin.ts)                              |
+| An attendance tracker            | `participantJoined` and `participantLeft` ([example](docs/extending.md#not-an-incident-app)) |
+| An interactive meeting assistant | `chatReceived` and your own `@scribe` commands                                               |
+| A different bot configuration    | `buildCreateBotRequest()` in [`client.ts`](src/server/recall/client.ts)                      |
+| Support for another Recall event | [Extending the Recall integration](docs/extending.md#extending-the-recall-integration)       |
+
+The Recall API client, webhook verification, payload schemas and normalization are in [`src/server/recall/`](src/server/recall/). The incident workflow is in [`src/server/incidents/`](src/server/incidents/).
+
 ## What Recall does and what this app does
 
-| Recall.ai                                                                                                                              | This app                                                                             |
-| -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Joins the meeting as a bot ([Create Bot](https://docs.recall.ai/reference/bot_create))                                                 | Starts a bot on demand when you open an incident                                     |
-| Real-time, speaker-attributed transcription ([`recallai_streaming`, low-latency](https://docs.recall.ai/docs/recallai-transcription))  | Stores finalized utterances and links every generated claim back to them             |
-| Participant join/leave and chat events ([real-time webhooks](https://docs.recall.ai/docs/real-time-webhook-endpoints))                 | Detects late joiners and `@scribe` questions                                         |
-| Bot lifecycle events ([status webhooks](https://docs.recall.ai/docs/bot-status-change-events))                                         | Shows capture status and finalizes the postmortem                                    |
-| Sends chat messages into the meeting ([Send Chat Message](https://docs.recall.ai/reference/bot_send_chat_message_create))              | Writes the catch-up and answers                                                      |
-| Signs every webhook ([verification](https://docs.recall.ai/docs/authenticating-requests-from-recallai))                                | Verifies signatures before trusting anything                                         |
-| Stores the recording for 24 hours, or nothing with zero data retention ([retention](https://docs.recall.ai/docs/storage-and-playback)) | Keeps its own copy of the transcript in local SQLite; can delete Recall's copy early |
+| Recall.ai                                                                                                                              | This app                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Joins the meeting as a bot ([Create Bot](https://docs.recall.ai/reference/bot_create))                                                 | Starts a bot on demand when you open an incident                                            |
+| Real-time, speaker-attributed transcription ([`recallai_streaming`, low-latency](https://docs.recall.ai/docs/recallai-transcription))  | Stores finalized utterances and links timeline entries, actions and root cause back to them |
+| Participant join/leave and chat events ([real-time webhooks](https://docs.recall.ai/docs/real-time-webhook-endpoints))                 | Detects late joiners and `@scribe` questions                                                |
+| Bot lifecycle events ([status webhooks](https://docs.recall.ai/docs/bot-status-change-events))                                         | Shows capture status and finalizes the postmortem                                           |
+| Sends chat messages into the meeting ([Send Chat Message](https://docs.recall.ai/reference/bot_send_chat_message_create))              | Writes the catch-up and answers                                                             |
+| Signs every webhook ([verification](https://docs.recall.ai/docs/authenticating-requests-from-recallai))                                | Verifies signatures before trusting anything                                                |
+| Stores the recording for 24 hours, or nothing with zero data retention ([retention](https://docs.recall.ai/docs/storage-and-playback)) | Keeps its own copy of the transcript in local SQLite; can delete Recall's copy early        |
 
 Incident analysis (turning transcript into structured incident data) happens in this app, with the Anthropic API.
 
@@ -113,7 +127,7 @@ Incident analysis (turning transcript into structured incident data) happens in 
       ▼
  Recall.ai
       │  real-time webhooks: transcript.data (+ partial_data), participant join/leave, chat_message
-      │  status webhooks:    bot.joining_call … bot.call_ended, bot.done
+      │  status webhooks:    bot.joining_call … bot.call_ended, bot.done, transcript.done
       ▼
  tunnel ──▶ webhook listener :4000      only /webhooks/recall/* is exposed
               1. verify the signature on the raw body
@@ -166,7 +180,7 @@ In your Recall dashboard (use your workspace's region, e.g. `https://us-west-2.r
 
 1. **Developers → API Keys → Create API Key.**
 2. **Developers → API Keys → Create Workspace Secret.** Recall only signs webhooks after this secret exists; without it every webhook is rejected.
-3. **Webhooks → Add Endpoint** at `https://<your-tunnel-domain>/webhooks/recall/status`, subscribed to at least: `bot.joining_call`, `bot.in_waiting_room`, `bot.in_call_not_recording`, `bot.recording_permission_allowed`, `bot.recording_permission_denied`, `bot.in_call_recording`, `bot.call_ended`, `bot.done`, `bot.fatal`, `transcript.failed`, `recording.failed`. (Real-time events don't need dashboard setup; the app requests them per bot.)
+3. **Webhooks → Add Endpoint** at `https://<your-tunnel-domain>/webhooks/recall/status`, subscribed to at least: `bot.joining_call`, `bot.in_waiting_room`, `bot.in_call_not_recording`, `bot.recording_permission_allowed`, `bot.recording_permission_denied`, `bot.in_call_recording`, `bot.call_ended`, `bot.done`, `bot.fatal`, `transcript.done`, `transcript.failed`, `recording.failed`. `transcript.done` starts the [recovery of lines lost live](docs/reliability.md). (Real-time events don't need dashboard setup; the app requests them per bot.)
 
 ### 2. A public HTTPS tunnel
 
